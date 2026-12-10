@@ -256,16 +256,22 @@ export class AdmissionOrchestrator {
     this.rateLimits = new RedisTokenBucketLimiter(redis);
   }
 
-  async admitAndDispatch(input: AdmitAndDispatchInput): Promise<AdmitAndDispatchResult> {
+  async admitAndDispatch(
+    input: AdmitAndDispatchInput,
+    dispatcher: SyntheticDispatcher = this.dispatcher,
+  ): Promise<AdmitAndDispatchResult> {
     return this.processState.recovery
       ? this.processState.recovery.track(
-          (signal) => this.dispatch({ ...input, signal }),
+          (signal) => this.dispatch({ ...input, signal }, dispatcher),
           input.signal,
         )
-      : this.dispatch(input);
+      : this.dispatch(input, dispatcher);
   }
 
-  private async dispatch(input: AdmitAndDispatchInput): Promise<AdmitAndDispatchResult> {
+  private async dispatch(
+    input: AdmitAndDispatchInput,
+    dispatcher: SyntheticDispatcher,
+  ): Promise<AdmitAndDispatchResult> {
     const { principal } = input;
     const { orgId, keyId: virtualKeyId, keyPolicy } = principal;
     const { gatewayEpoch, gatewayInstanceId, fencing } = this.processState;
@@ -556,7 +562,7 @@ export class AdmissionOrchestrator {
         assertPreDispatchEligible({ fencing, hardDeadlineAt });
         signal.throwIfAborted();
         try {
-          attemptResult = await this.dispatcher.dispatch({
+          attemptResult = await dispatcher.dispatch({
             requestId,
             attemptId,
             orgId,
@@ -578,9 +584,18 @@ export class AdmissionOrchestrator {
         }
       } catch (error) {
         if (error instanceof RedisGateError) this.processState.recovery?.requestRecovery();
+        const abortName = signal.reason instanceof Error ? signal.reason.name : undefined;
+        const timedOut = abortName === 'TimeoutError';
+        const disconnected = input.signal?.aborted && abortName === 'AbortError';
         attemptResult = {
-          outcome: input.signal?.aborted ? 'client_aborted' : 'pre_token_error',
-          httpStatus: input.signal?.aborted ? 499 : 503,
+          outcome: timedOut
+            ? 'pre_token_timeout'
+            : disconnected
+              ? 'client_aborted'
+              : signal.aborted
+                ? 'interrupted'
+                : 'pre_token_error',
+          httpStatus: timedOut ? 504 : disconnected ? 499 : 503,
           tokensIn: 0,
           tokensOut: 0,
           durationMs: 0,

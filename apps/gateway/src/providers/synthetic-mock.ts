@@ -60,17 +60,7 @@ export class SyntheticMockDispatcher implements SyntheticDispatcher, ProviderRep
   }
 
   async reply(request: ProviderDispatchRequest): Promise<NormalizedProviderReply> {
-    const result = await this.dispatch(request);
-    if (result.outcome !== 'completed') {
-      return { kind: 'error', code: replyErrors[result.outcome] };
-    }
-    return {
-      kind: 'completed',
-      text: 'Synthetic completion',
-      ...(result.tokensIn !== null && result.tokensOut !== null
-        ? { usage: { inputTokens: result.tokensIn, outputTokens: result.tokensOut } }
-        : {}),
-    };
+    return normalizeSyntheticReply(await this.dispatch(request));
   }
 
   async dispatch(request: ProviderDispatchRequest): Promise<NormalizedAttemptResult> {
@@ -173,3 +163,16 @@ const replyErrors: Record<Exclude<AttemptOutcome, 'completed'>, ProviderReplyErr
   mid_stream_error: 'UPSTREAM_ERROR',
   interrupted: 'INTERRUPTED',
 };
+
+export function normalizeSyntheticReply(result: NormalizedAttemptResult): NormalizedProviderReply {
+  if (result.outcome !== 'completed') {
+    return { kind: 'error', code: replyErrors[result.outcome] };
+  }
+  return {
+    kind: 'completed',
+    text: 'Synthetic completion',
+    ...(result.tokensIn !== null && result.tokensOut !== null
+      ? { usage: { inputTokens: result.tokensIn, outputTokens: result.tokensOut } }
+      : {}),
+  };
+}

@@ -1,3 +1,6 @@
+import { privateChatEnabled } from './proxy/chat-transport.js';
+import { VirtualKeyAuthenticatorService } from './auth/virtual-key-authenticator.js';
+import { VirtualKeyRateLimiter } from './auth/virtual-key-rate-limiter.js';
 import fastify from 'fastify';
 import type pino from 'pino';
 import type { GatewayConfig } from './config/index.js';
@@ -61,6 +64,14 @@ export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
   installAuthorizationBoundary(app, {
     sessionService,
     trustedOrigin: config.BROWSER_ORIGIN,
+    ...(privateChatEnabled(config)
+      ? {
+          virtualKeyAuthenticator: new VirtualKeyAuthenticatorService({
+            pool: postgres.pool,
+            rateLimiter: new VirtualKeyRateLimiter(redis.redis),
+          }),
+        }
+      : {}),
   });
 
   // Safe Request Lifecycle Logging (Finding 4): Log route templates or allowlisted identifiers only; never raw paths or query strings

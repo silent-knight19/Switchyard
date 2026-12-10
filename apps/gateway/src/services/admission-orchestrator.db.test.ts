@@ -1,3 +1,5 @@
+import fastify from 'fastify';
+import { mockResponseSource, registerPrivateChatRoute } from '../proxy/chat-transport.js';
 import crypto from 'node:crypto';
 import Redis from 'ioredis';
 import { MOCK_DETERMINISTIC_MODEL } from '@switchyard/shared';
@@ -460,5 +462,56 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
         errorCode: 'CONFLICT',
       }),
     ).rejects.toThrowError(LogicalRequestTerminalConflictError);
+  });
+
+  it('runs both HTTP response modes through durable reservation and pending settlement', async () => {
+    const source = new SyntheticMockDispatcher();
+    const orchestrator = makeOrchestrator(source);
+    const app = fastify();
+    const input = baseInput();
+    app.addHook('onRequest', async (request) => {
+      request.principal = input.principal;
+    });
+    const mockOpen = mockResponseSource(source);
+    const attempts: string[] = [];
+    registerPrivateChatRoute(
+      app,
+      orchestrator,
+      async (request, stream) => {
+        const { rows } = await ownerPool.query<{ status: string }>(
+          'SELECT status FROM public.provider_attempts WHERE attempt_id = $1',
+          [request.attemptId],
+        );
+        if (rows[0]?.status !== 'reserved') throw new Error('Missing durable reservation');
+        attempts.push(request.attemptId);
+        return mockOpen(request, stream);
+      },
+      'http://127.0.0.1:3000',
+    );
+    try {
+      for (const stream of [true, false]) {
+        const response = await app.inject({
+          method: 'POST',
+          url: '/v1/chat/completions',
+          payload: { ...(input.rawBody as Record<string, unknown>), stream },
+        });
+        expect(response.statusCode).toBe(200);
+        if (stream) expect(response.body).toContain('data: [DONE]');
+      }
+      expect(new Set(attempts).size).toBe(2);
+      const keys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+      for (const id of attempts) {
+        expect(await redis.hget(keys.attemptState, id)).toBe('PENDING_SETTLE');
+      }
+      const finalized = await ownerPool.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM public.gateway_requests
+           WHERE status = 'completed' AND request_id IN
+             (SELECT request_id FROM public.provider_attempts WHERE attempt_id = ANY($1::uuid[]))`,
+        [attempts],
+      );
+      expect(finalized.rows[0]?.count).toBe(2);
+    } finally {
+      await app.close();
+    }
   });
 });
