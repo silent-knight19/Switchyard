@@ -45,6 +45,8 @@ describe('SW-4.1: ObservabilityService unit validation & cursor helpers', () => 
     };
     const encoded = encodeTraceCursor(cursor);
     expect(decodeTraceCursor(encoded)).toEqual(cursor);
+    const precise = { ...cursor, createdAt: '2026-12-10T12:00:00.000123Z' };
+    expect(decodeTraceCursor(encodeTraceCursor(precise))).toEqual(precise);
 
     expect(() => decodeTraceCursor('')).toThrow(ObservabilityError);
     expect(() => decodeTraceCursor('not-valid-base64-json')).toThrow(ObservabilityError);

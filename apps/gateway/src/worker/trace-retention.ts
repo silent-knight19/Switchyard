@@ -28,7 +28,10 @@ export async function runTraceRetentionSweep(
 ): Promise<TraceRetentionMetrics> {
   const now = options.now ?? new Date();
   const batchSize = Math.max(1, Math.min(options.batchSize ?? DEFAULT_RETENTION_BATCH_SIZE, 5000));
-  const maxOrgsPerRun = Math.max(1, Math.min(options.maxOrgsPerRun ?? DEFAULT_MAX_ORGS_PER_RUN, 1000));
+  const maxOrgsPerRun = Math.max(
+    1,
+    Math.min(options.maxOrgsPerRun ?? DEFAULT_MAX_ORGS_PER_RUN, 100),
+  );
   const maxBatchesPerOrg = Math.max(
     1,
     Math.min(options.maxBatchesPerOrg ?? DEFAULT_MAX_BATCHES_PER_ORG, 100),
@@ -39,11 +42,11 @@ export async function runTraceRetentionSweep(
     options.orgIds !== undefined
       ? options.orgIds.slice(0, maxOrgsPerRun)
       : (
-          await options.pool.query<{ id: string }>(
-            `SELECT id FROM organizations ORDER BY id ASC LIMIT $1`,
-            [maxOrgsPerRun],
+          await options.pool.query<{ org_id: string }>(
+            'SELECT org_id FROM app_private.list_active_org_ids($1, $2)',
+            [null, maxOrgsPerRun],
           )
-        ).rows.map((r) => r.id);
+        ).rows.map((r) => r.org_id);
 
   let orgsProcessed = 0;
   let deletedCount = 0;
