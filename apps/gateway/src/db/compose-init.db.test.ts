@@ -254,12 +254,12 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
     expect(migrateLogs).toContain('applied 0008');
     expect(migrateLogs).toContain('applied 0009');
     expect(migrateLogs).toContain('applied 0010');
-    expect(migrateLogs).toContain('applied 0011');
+    expect(migrateLogs).toContain('applied 0012');
   });
 
   it('records correct SHA-256 checksums in gateway_migrations for all eleven migrations', async () => {
     const expectedFiles = loadMigrationFiles();
-    expect(expectedFiles).toHaveLength(11);
+    expect(expectedFiles).toHaveLength(12);
 
     const client = new pg.Client({
       host: '127.0.0.1',
@@ -276,7 +276,7 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
         checksum: string;
       }>('SELECT version, name, checksum FROM gateway_migrations ORDER BY version');
 
-      expect(rows).toHaveLength(11);
+      expect(rows).toHaveLength(12);
       for (let i = 0; i < expectedFiles.length; i += 1) {
         const expected = expectedFiles[i]!;
         const row = rows[i]!;
@@ -375,7 +375,7 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
     }
   });
 
-  it('proves Gateway runtime container connects as gateway_app', async () => {
+  it('uses separate runtime, startup, and worker PostgreSQL roles', async () => {
     const client = new pg.Client({
       host: '127.0.0.1',
       port: pgPort,
@@ -388,11 +388,8 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
       const { rows } = await client.query<{ usename: string }>(
         `SELECT usename FROM pg_stat_activity WHERE datname = 'switchyard' AND usename != 'switchyard'`,
       );
-      expect(rows.length).toBeGreaterThan(0);
-      expect(rows.some((r) => r.usename === 'gateway_app')).toBe(true);
-      expect(rows.some((r) => r.usename === 'gateway_worker')).toBe(true);
-      expect(rows.every((r) => r.usename === 'gateway_app' || r.usename === 'gateway_worker')).toBe(
-        true,
+      expect(new Set(rows.map((row) => row.usename))).toEqual(
+        new Set(['gateway_app', 'gateway_startup', 'gateway_worker']),
       );
     } finally {
       await client.end();
@@ -470,7 +467,7 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
     const migrateLogs = run('docker', ['logs', migrateContainer], composeEnv);
     expect(migrateLogs).toContain('no pending migrations');
 
-    // Ledger still has exactly ten rows
+    // Restart does not duplicate migration ledger entries.
     const client = new pg.Client({
       host: '127.0.0.1',
       port: pgPort,
@@ -483,7 +480,7 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
       const { rows } = await client.query<{ count: string }>(
         'SELECT count(*)::text as count FROM gateway_migrations',
       );
-      expect(rows[0]?.count).toBe('11');
+      expect(rows[0]?.count).toBe(String(loadMigrationFiles().length));
     } finally {
       await client.end();
     }

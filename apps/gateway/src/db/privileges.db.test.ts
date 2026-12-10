@@ -89,9 +89,6 @@ describe('SW-1.3.1 role privileges under real authenticated sessions', () => {
     const seeder = new pg.Client({ connectionString: database.url });
     await seeder.connect();
     try {
-      await seeder.query(
-        'INSERT INTO gateway_control (id, gateway_epoch, updated_at) VALUES (1, 0, clock_timestamp())',
-      );
       // NOLOGIN is enforced after authentication, so give the executors a password and prove
       // that a *correctly authenticated* executor session is still refused (SQLSTATE 28000).
       await seeder.query(`ALTER ROLE gateway_auth_executor PASSWORD '${executorPassword}'`);
@@ -399,7 +396,7 @@ describe('SW-1.3.1 role privileges under real authenticated sessions', () => {
     });
     try {
       const applied = await runMigrations(migrator);
-      expect(applied).toHaveLength(11);
+      expect(applied).toHaveLength(12);
     } finally {
       await migrator.end();
     }

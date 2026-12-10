@@ -139,6 +139,7 @@ describe('SW-1.3.2 tenant core tables: constraints, RLS posture, upgrade safety'
       '0009',
       '0010',
       '0011',
+      '0012',
     ]);
   });
 
@@ -390,9 +391,6 @@ describe('SW-1.3.2 tenant core tables: constraints, RLS posture, upgrade safety'
       `INSERT INTO virtual_keys (id, org_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, concurrent_stream_limit)
        VALUES ($1, $2, 'vk-1', 'gw_live_', $3, $4, 60, 60000, 4)`,
       [VIRTUAL_KEY_A_ID, ORG_A, VIRTUAL_KEY_A, ['openai']],
-    );
-    await pool.query(
-      `INSERT INTO gateway_control (id, gateway_epoch, updated_at) VALUES (1, 0, clock_timestamp())`,
     );
 
     const { rows } = await pool.query<{ count: number }>(

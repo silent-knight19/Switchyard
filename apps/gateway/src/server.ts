@@ -4,6 +4,12 @@ import { createPostgresClient, type PostgresClient } from './infrastructure/post
 import { createRedisClient, type RedisClient } from './infrastructure/redis.js';
 import { LifecycleCoordinator } from './lifecycle/state.js';
 import { GracefulShutdownManager } from './lifecycle/shutdown.js';
+import {
+  acquireSingletonAndIncrementEpoch,
+  type GatewaySingletonSession,
+  type SingletonStartupConfig,
+} from './lifecycle/singleton-epoch.js';
+import { HeartbeatFencingManager, type HeartbeatClient } from './lifecycle/heartbeat-fencing.js';
 import { buildApp, type AppInstance } from './app.js';
 
 export class StartupError extends Error {
@@ -27,7 +33,17 @@ export interface GatewayServerContext {
   stop(): Promise<void>;
 }
 
+type StartupSession = Pick<GatewaySingletonSession, 'epoch' | 'verifyLock' | 'release'> & {
+  client: HeartbeatClient;
+};
+
+export interface RunningGatewayServerContext extends GatewayServerContext {
+  gatewayEpoch: bigint;
+  fencing: HeartbeatFencingManager;
+}
+
 export interface ServerDependencies {
+  acquireSingleton?: (config: SingletonStartupConfig) => Promise<StartupSession>;
   postgres?: PostgresClient;
   redis?: RedisClient;
 }
@@ -154,17 +170,51 @@ export async function createServer(
 export async function startServer(
   envOverride?: Record<string, string | undefined>,
   dependencies?: ServerDependencies,
-): Promise<GatewayServerContext> {
+): Promise<RunningGatewayServerContext> {
   const context = await createServer(envOverride, dependencies);
   const { app, config, lifecycle, shutdownManager } = context;
 
-  // Step 8: Begin listening only after required initialization succeeds (R4 cleanup on listen error)
+  let session: StartupSession;
+  let fencing: HeartbeatFencingManager;
   try {
+    if (config.NODE_ENV === 'production' && config.GATEWAY_STARTUP_PASSWORD === undefined) {
+      throw new StartupError(
+        'MISSING_STARTUP_CREDENTIAL',
+        'Gateway startup credential is required',
+      );
+    }
+    const acquireSingleton = dependencies?.acquireSingleton ?? acquireSingletonAndIncrementEpoch;
+    session = await acquireSingleton({
+      host: config.POSTGRES_HOST,
+      port: config.POSTGRES_PORT,
+      database: config.POSTGRES_DB,
+      user: 'gateway_startup',
+      password: config.GATEWAY_STARTUP_PASSWORD ?? 'switchyard_startup_password',
+    });
+    const singleton = session;
+    const heartbeat = new HeartbeatFencingManager({
+      client: singleton.client,
+      verifyLock: () => singleton.verifyLock(),
+      onFenced: () => {
+        lifecycle.fence();
+        app.log.fatal('Gateway fenced after losing singleton authority');
+        void shutdownManager.shutdown('FENCED').finally(() => process.exit(1));
+      },
+    });
+    fencing = heartbeat;
+    app.addHook('onClose', async () => {
+      heartbeat.stop();
+      await singleton.release();
+    });
+    heartbeat.start();
+    if (!(await heartbeat.runHeartbeatTick())) {
+      throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
+    }
     await app.listen({ port: config.PORT, host: config.HOST });
     lifecycle.setReady();
     app.log.info({ port: config.PORT, host: config.HOST }, 'Gateway server is listening and ready');
   } catch (err) {
-    await shutdownManager.shutdown('LISTEN_FAILED').catch(() => {});
+    await shutdownManager.shutdown('STARTUP_FAILED').catch(() => {});
     throw err;
   }
 
@@ -185,5 +235,5 @@ export async function startServer(
   process.once('SIGTERM', () => handleSignal('SIGTERM'));
   process.once('SIGINT', () => handleSignal('SIGINT'));
 
-  return context;
+  return { ...context, gatewayEpoch: session.epoch, fencing };
 }

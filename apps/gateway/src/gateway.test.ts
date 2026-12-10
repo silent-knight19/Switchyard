@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import net from 'node:net';
+import { EventEmitter } from 'node:events';
 import { createServer, startServer, StartupError, type GatewayServerContext } from './server.js';
 import { LifecycleCoordinator } from './lifecycle/state.js';
 import { GracefulShutdownManager, type ShutdownDependencies } from './lifecycle/shutdown.js';
@@ -400,15 +401,30 @@ describe('SW-1.2.4 Gateway Boot, Health, and Shutdown Lifecycle', () => {
       },
     });
 
+    let releases = 0;
+    const acquireSingleton = async () => ({
+      client: Object.assign(new EventEmitter(), { query: async () => ({}) }),
+      epoch: 42n,
+      verifyLock: async () => {},
+      release: async () => {
+        releases += 1;
+      },
+    });
+
     // Start a first server to occupy port 3999
     const ctx1 = await startServer(
       { ...VALID_DEV_ENV, PORT: '3999' },
-      { postgres: createMockPostgres(), redis: createMockRedis() },
+      { postgres: createMockPostgres(), redis: createMockRedis(), acquireSingleton },
     );
+    expect(ctx1.gatewayEpoch).toBe(42n);
+    expect(ctx1.fencing.isFenced()).toBe(false);
 
     // Attempting to start a second server on the same port triggers EADDRINUSE
     await expect(
-      startServer({ ...VALID_DEV_ENV, PORT: '3999' }, { postgres: mockPg, redis: mockRedis }),
+      startServer(
+        { ...VALID_DEV_ENV, PORT: '3999' },
+        { postgres: mockPg, redis: mockRedis, acquireSingleton },
+      ),
     ).rejects.toThrow();
 
     // Verify all resources created before the listen error were cleaned up
@@ -416,6 +432,7 @@ describe('SW-1.2.4 Gateway Boot, Health, and Shutdown Lifecycle', () => {
     expect(redisClosed).toBe(true);
 
     await ctx1.stop();
+    expect(releases).toBe(2);
   });
 
   it('14. SIGTERM initiates graceful shutdown, marks unready, and closes resources', async () => {

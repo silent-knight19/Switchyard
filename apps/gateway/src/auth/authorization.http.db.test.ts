@@ -21,6 +21,7 @@ import {
   installAuthorizationBoundary,
 } from './authorization.js';
 import { buildApp } from '../app.js';
+import { LifecycleCoordinator } from '../lifecycle/state.js';
 import { loadConfig } from '../config/index.js';
 
 describe('SW-1.5.4: HTTP Authorization, Principal Separation & RBAC Suite (Sections 15, 16, 17)', () => {
@@ -847,12 +848,8 @@ describe('SW-1.5.4: HTTP Authorization, Principal Separation & RBAC Suite (Secti
 
     it('The actual production buildApp() exposes NO test-only business endpoints (Section 18)', async () => {
       const nullLogger = pino({ enabled: false });
-      const mockLifecycle = {
-        getState: () => 'READY',
-        isReady: () => true,
-        isShuttingDown: () => false,
-        assertHealthy: () => {},
-      } as unknown as Parameters<typeof buildApp>[0]['lifecycle'];
+      const mockLifecycle = new LifecycleCoordinator();
+      mockLifecycle.setReady();
 
       const mockRedis = {
         checkReadiness: async () => ({ ok: true, policy: 'noeviction' }),
