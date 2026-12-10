@@ -192,7 +192,11 @@ export function geminiResponseSource(
     const start = performance.now();
     const secret = await loadSecret(orgId);
     try {
-      const result = await connect(mapGeminiPayload(payload, stream), secret.toString('utf8'), signal);
+      const result = await connect(
+        mapGeminiPayload(payload, stream),
+        secret.toString('utf8'),
+        signal,
+      );
       return normalizeGeminiResponse(result, stream, signal, start);
     } finally {
       secret.fill(0);

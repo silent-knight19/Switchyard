@@ -40,8 +40,14 @@ export function parseRetryAfter(value: string | null | undefined): number | unde
 }
 
 interface FixedTransportConfig {
-  buildUrl: (payload: Readonly<Record<string, unknown>> & { model: string; stream?: boolean }) => string;
-  buildHeaders: (secret: string, contentType: string, byteLength: number) => Record<string, string | number>;
+  buildUrl: (
+    payload: Readonly<Record<string, unknown>> & { model: string; stream?: boolean },
+  ) => string;
+  buildHeaders: (
+    secret: string,
+    contentType: string,
+    byteLength: number,
+  ) => Record<string, string | number>;
 }
 
 function createFixedHttpsTransport(

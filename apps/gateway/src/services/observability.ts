@@ -329,11 +329,7 @@ export interface RequestDetail {
 }
 
 export type TracePayloadStatus =
-  | 'available'
-  | 'truncated'
-  | 'omitted_by_policy'
-  | 'unavailable'
-  | 'expired';
+  'available' | 'truncated' | 'omitted_by_policy' | 'unavailable' | 'expired';
 
 export interface RequestPayloadResult {
   requestId: string;
@@ -1044,7 +1040,8 @@ export class ObservabilityService {
 
         if (payloadResult.rows.length === 0) {
           const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-          const isExpiredByAge = now.getTime() - new Date(reqRow.created_at).getTime() >= sevenDaysMs;
+          const isExpiredByAge =
+            now.getTime() - new Date(reqRow.created_at).getTime() >= sevenDaysMs;
           return {
             requestId: reqRow.request_id,
             orgId: reqRow.org_id,

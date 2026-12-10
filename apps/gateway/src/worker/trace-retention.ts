@@ -28,7 +28,10 @@ export async function runTraceRetentionSweep(
 ): Promise<TraceRetentionMetrics> {
   const now = options.now ?? new Date();
   const batchSize = Math.max(1, Math.min(options.batchSize ?? DEFAULT_RETENTION_BATCH_SIZE, 5000));
-  const maxOrgsPerRun = Math.max(1, Math.min(options.maxOrgsPerRun ?? DEFAULT_MAX_ORGS_PER_RUN, 1000));
+  const maxOrgsPerRun = Math.max(
+    1,
+    Math.min(options.maxOrgsPerRun ?? DEFAULT_MAX_ORGS_PER_RUN, 1000),
+  );
   const maxBatchesPerOrg = Math.max(
     1,
     Math.min(options.maxBatchesPerOrg ?? DEFAULT_MAX_BATCHES_PER_ORG, 100),

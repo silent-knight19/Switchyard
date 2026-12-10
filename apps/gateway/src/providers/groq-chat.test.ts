@@ -43,7 +43,10 @@ describe('Groq chat adapter', () => {
       'Unsupported',
     );
     expect(() =>
-      validateGroqChat({ ...payload, max_tokens: GROQ_LLAMA_70B_MODEL.maxOutputTokens + 1 }, verified),
+      validateGroqChat(
+        { ...payload, max_tokens: GROQ_LLAMA_70B_MODEL.maxOutputTokens + 1 },
+        verified,
+      ),
     ).toThrow('Unsupported');
     expect(() =>
       validateGroqChat(
@@ -85,39 +88,42 @@ describe('Groq chat adapter', () => {
     expect(source.attempt.actualCostMicrodollars).toBe(985n);
   });
 
-  it.each([false, true])('handles SSE completion and usage-only final event (%s)', async (withUsage) => {
-    const frames =
-      'data: {"choices":[{"delta":{"role":"assistant","content":null}}],"usage":null}\n\n' +
-      'data: {"choices":[{"delta":{"content":"hello"}}],"usage":null}\n\n' +
-      (withUsage
-        ? 'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n'
-        : '') +
-      'data: [DONE]\n\n';
-    const connect = vi.fn(async () => wire('text/event-stream', frames));
-    const source = await groqResponseSource(async () => Buffer.from('fixture'), connect)(
-      request,
-      true,
-    );
-    expect(connect).toHaveBeenCalledWith(
-      expect.objectContaining({
-        stream: true,
-        stream_options: { include_usage: true },
-      }),
-      'fixture',
-      signal,
-    );
-    const events: unknown[] = [];
-    expect(
-      await forwardProviderStream(source, signal, async (event) => {
-        events.push(event);
-      }),
-    ).toBe(true);
-    expect(events).toEqual([
-      { kind: 'content', text: 'hello' },
-      ...(withUsage ? [{ kind: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }] : []),
-    ]);
-    expect(source.attempt.actualCostMicrodollars).toBe(withUsage ? 10n : null);
-  });
+  it.each([false, true])(
+    'handles SSE completion and usage-only final event (%s)',
+    async (withUsage) => {
+      const frames =
+        'data: {"choices":[{"delta":{"role":"assistant","content":null}}],"usage":null}\n\n' +
+        'data: {"choices":[{"delta":{"content":"hello"}}],"usage":null}\n\n' +
+        (withUsage
+          ? 'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n'
+          : '') +
+        'data: [DONE]\n\n';
+      const connect = vi.fn(async () => wire('text/event-stream', frames));
+      const source = await groqResponseSource(async () => Buffer.from('fixture'), connect)(
+        request,
+        true,
+      );
+      expect(connect).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stream: true,
+          stream_options: { include_usage: true },
+        }),
+        'fixture',
+        signal,
+      );
+      const events: unknown[] = [];
+      expect(
+        await forwardProviderStream(source, signal, async (event) => {
+          events.push(event);
+        }),
+      ).toBe(true);
+      expect(events).toEqual([
+        { kind: 'content', text: 'hello' },
+        ...(withUsage ? [{ kind: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }] : []),
+      ]);
+      expect(source.attempt.actualCostMicrodollars).toBe(withUsage ? 10n : null);
+    },
+  );
 
   it('rejects malformed SSE events and missing JSON usage', async () => {
     const badSse = vi.fn(async () => wire('text/event-stream', 'data: {not-json\n\n'));

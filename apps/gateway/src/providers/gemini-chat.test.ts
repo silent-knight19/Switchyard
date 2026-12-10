@@ -95,30 +95,33 @@ describe('Gemini chat adapter', () => {
     expect(source.attempt.actualCostMicrodollars).toBe(300n);
   });
 
-  it.each([false, true])('handles SSE completion and usage-only final event (%s)', async (withUsage) => {
-    const frames =
-      'data: {"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}\n\n' +
-      (withUsage
-        ? 'data: {"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}\n\n'
-        : '') +
-      'data: [DONE]\n\n';
-    const connect = vi.fn(async () => wire('text/event-stream', frames));
-    const source = await geminiResponseSource(async () => Buffer.from('fixture'), connect)(
-      request,
-      true,
-    );
-    const events: unknown[] = [];
-    expect(
-      await forwardProviderStream(source, signal, async (event) => {
-        events.push(event);
-      }),
-    ).toBe(true);
-    expect(events).toEqual([
-      { kind: 'content', text: 'hello' },
-      ...(withUsage ? [{ kind: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }] : []),
-    ]);
-    expect(source.attempt.actualCostMicrodollars).toBe(withUsage ? 3n : null);
-  });
+  it.each([false, true])(
+    'handles SSE completion and usage-only final event (%s)',
+    async (withUsage) => {
+      const frames =
+        'data: {"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}\n\n' +
+        (withUsage
+          ? 'data: {"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}\n\n'
+          : '') +
+        'data: [DONE]\n\n';
+      const connect = vi.fn(async () => wire('text/event-stream', frames));
+      const source = await geminiResponseSource(async () => Buffer.from('fixture'), connect)(
+        request,
+        true,
+      );
+      const events: unknown[] = [];
+      expect(
+        await forwardProviderStream(source, signal, async (event) => {
+          events.push(event);
+        }),
+      ).toBe(true);
+      expect(events).toEqual([
+        { kind: 'content', text: 'hello' },
+        ...(withUsage ? [{ kind: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }] : []),
+      ]);
+      expect(source.attempt.actualCostMicrodollars).toBe(withUsage ? 3n : null);
+    },
+  );
 
   it('rejects malformed SSE events and missing JSON usage', async () => {
     const badSse = vi.fn(async () => wire('text/event-stream', 'data: {not-json\n\n'));
