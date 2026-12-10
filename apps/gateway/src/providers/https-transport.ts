@@ -21,7 +21,10 @@ type HttpsLimits = Record<
 type UpstreamFailure = 'MODEL_NOT_SUPPORTED' | 'UPSTREAM_BUSY' | 'UPSTREAM_REJECTED';
 
 export class UpstreamTransportError extends Error {
-  constructor(readonly code: UpstreamFailure) {
+  constructor(
+    readonly code: UpstreamFailure,
+    readonly httpStatus?: number,
+  ) {
     super(code);
     this.name = 'UpstreamTransportError';
   }
@@ -118,7 +121,7 @@ export function createOpenAiTransport(
           type?.split(';', 1)[0]?.trim().toLowerCase() !== contentType ||
           (encoding !== undefined && encoding !== 'identity')
         ) {
-          fail(rejected());
+          fail(new UpstreamTransportError('UPSTREAM_REJECTED', response.statusCode));
           response.destroy();
           return;
         }

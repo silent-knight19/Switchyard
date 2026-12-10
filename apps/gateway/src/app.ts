@@ -64,7 +64,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
   installAuthorizationBoundary(app, {
     sessionService,
     trustedOrigin: config.BROWSER_ORIGIN,
-    ...(privateChatEnabled(config)
+    ...(privateChatEnabled(config) || config.OPENAI_PROVIDER_ENABLED
       ? {
           virtualKeyAuthenticator: new VirtualKeyAuthenticatorService({
             pool: postgres.pool,
