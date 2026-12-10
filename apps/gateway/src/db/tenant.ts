@@ -18,11 +18,16 @@ export class InvalidTenantIdError extends Error {
  */
 export class TenantTransactionError extends Error {
   public readonly rollbackError?: unknown;
+  public readonly transactionOutcomeUncertain: boolean;
 
-  constructor(message: string, options?: { cause?: unknown; rollbackError?: unknown }) {
+  constructor(
+    message: string,
+    options?: { cause?: unknown; rollbackError?: unknown; transactionOutcomeUncertain?: boolean },
+  ) {
     super(message, { cause: options?.cause });
     this.name = 'TenantTransactionError';
     this.rollbackError = options?.rollbackError;
+    this.transactionOutcomeUncertain = options?.transactionOutcomeUncertain ?? false;
   }
 }
 
@@ -447,7 +452,10 @@ export async function withTenant<T>(
     } catch (commitErr: unknown) {
       insideTransaction = false;
       connectionUncertain = true;
-      throw new TenantTransactionError('Failed to execute COMMIT statement', { cause: commitErr });
+      throw new TenantTransactionError('Failed to execute COMMIT statement', {
+        cause: commitErr,
+        transactionOutcomeUncertain: true,
+      });
     }
 
     insideTransaction = false;
@@ -463,6 +471,7 @@ export async function withTenant<T>(
       connectionUncertain = true;
       throw new TenantTransactionError(
         `Transaction failed to commit: unexpected completion outcome "${commitResult.command}"`,
+        { transactionOutcomeUncertain: true },
       );
     }
 
@@ -479,6 +488,7 @@ export async function withTenant<T>(
         throw new TenantTransactionError('Transaction rollback failed after error', {
           cause: error,
           rollbackError: rollbackErr,
+          transactionOutcomeUncertain: true,
         });
       }
     }

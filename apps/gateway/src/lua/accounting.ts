@@ -108,6 +108,16 @@ export interface CancelReservationResult {
 export interface AllowlistedCompletionMetadata {
   outcome: AttemptOutcome;
   effectiveCost: Microdollars;
+  ledgerOutcome?:
+    | 'completed'
+    | 'client_aborted'
+    | 'pre_token_timeout'
+    | 'pre_token_error'
+    | 'mid_stream_error'
+    | 'interrupted';
+  actualCost?: bigint;
+  durationMs?: number;
+  httpStatus?: number;
   model?: string;
   provider?: string;
   inputTokens?: number;
@@ -644,6 +654,10 @@ function serializeAllowlistedMetadata(meta: AllowlistedCompletionMetadata): stri
     outcome: meta.outcome,
     effectiveCost: serializeMicrodollars(meta.effectiveCost),
   };
+  if (meta.ledgerOutcome !== undefined) payload.ledgerOutcome = meta.ledgerOutcome;
+  if (meta.actualCost !== undefined) payload.actualCost = serializeMicrodollars(meta.actualCost);
+  if (meta.durationMs !== undefined) payload.durationMs = meta.durationMs;
+  if (meta.httpStatus !== undefined) payload.httpStatus = meta.httpStatus;
   if (meta.model !== undefined) payload.model = meta.model;
   if (meta.provider !== undefined) payload.provider = meta.provider;
   if (meta.inputTokens !== undefined) payload.inputTokens = meta.inputTokens;

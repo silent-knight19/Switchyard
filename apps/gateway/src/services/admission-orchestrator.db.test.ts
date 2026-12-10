@@ -1,0 +1,464 @@
+import crypto from 'node:crypto';
+import Redis from 'ioredis';
+import { MOCK_DETERMINISTIC_MODEL } from '@switchyard/shared';
+import {
+  startDisposableRedis,
+  type DisposableRedisCluster,
+} from '../auth/test/disposable-redis.js';
+import { inspectRedisRunId } from '../redis/safety.js';
+import { AttemptDeadlineElapsedError } from '../lifecycle/heartbeat-fencing.js';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  finalizeLogicalRequest,
+  LogicalRequestTerminalConflictError,
+} from '../db/logical-requests.js';
+import { runMigrations } from '../db/migrate.js';
+import { withTenant } from '../db/tenant.js';
+import {
+  bootstrapDatabase,
+  createDisposableDatabase,
+  createRolePasswords,
+  roleConnectionString,
+  startDisposableCluster,
+  type DisposableCluster,
+  type DisposableDatabase,
+} from '../db/test/disposable-pg.js';
+import { createDispatchSpy } from '../providers/contracts.js';
+import { SyntheticMockDispatcher } from '../providers/synthetic-mock.js';
+import {
+  GLOBAL_ADMISSION_GATE_KEY,
+  GLOBAL_ADMISSION_GENERATION_KEY,
+  orgPeriodControlKeys,
+  orgPeriodGenerationKeys,
+} from '../redis/keys.js';
+import {
+  AdmissionOrchestrator,
+  AdmissionRejectedError,
+  AmbiguousAdmissionCommitError,
+  GatewayAttemptFinalizer,
+} from './admission-orchestrator.js';
+
+const ORG_A = '11111111-1111-4111-8111-111111111111';
+const VK_A = '66666666-6666-4666-8666-666666666667';
+const VK_REVOKED = '66666666-6666-4666-8666-666666666668';
+const GATEWAY_INSTANCE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+function currentUtcBillingPeriod(): string {
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
+  let cluster: DisposableCluster;
+  let db: DisposableDatabase;
+  let appPool: pg.Pool;
+  let ownerPool: pg.Pool;
+  let redis: Redis;
+  let redisCluster: DisposableRedisCluster;
+  let globalGen: string;
+  let fenced = false;
+  const orgGen = `gen-org-${crypto.randomUUID()}`;
+  const billingPeriod = currentUtcBillingPeriod();
+
+  beforeAll(async () => {
+    cluster = await startDisposableCluster();
+    const passwords = createRolePasswords();
+    db = await createDisposableDatabase(cluster, 'admission_orchestrator_test');
+    await bootstrapDatabase(db, passwords);
+
+    const migrator = new pg.Pool({
+      connectionString: roleConnectionString(
+        db.url,
+        'gateway_migrator',
+        passwords.gateway_migrator,
+      ),
+    });
+    try {
+      await runMigrations(migrator);
+    } finally {
+      await migrator.end();
+    }
+
+    ownerPool = new pg.Pool({ connectionString: db.url });
+    appPool = new pg.Pool({
+      connectionString: roleConnectionString(db.url, 'gateway_app', passwords.gateway_app),
+    });
+
+    // Seed gateway_control, org, active virtual key, and revoked virtual key
+    await ownerPool.query(
+      `INSERT INTO public.gateway_control (id, gateway_epoch, updated_at)
+       VALUES (1, 1, clock_timestamp())
+       ON CONFLICT (id) DO UPDATE SET gateway_epoch = 1, updated_at = clock_timestamp()`,
+    );
+    await ownerPool.query(
+      `INSERT INTO public.organizations (id, name, monthly_budget_microdollars, kek_version, wrapped_dek, dek_iv, dek_auth_tag)
+       VALUES ($1, 'Org A', 10000, 1, decode('deadbeef', 'hex'), decode('000000000000000000000000', 'hex'), decode('00000000000000000000000000000000', 'hex'))
+       ON CONFLICT (id) DO NOTHING`,
+      [ORG_A],
+    );
+    await ownerPool.query(
+      `INSERT INTO public.virtual_keys (id, org_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit, concurrent_stream_limit, revoked_at)
+       VALUES
+         ($1, $2, 'Active Key', 'sk-active', 'hash-active', '{}', 60, 100000, 10, NULL),
+         ($3, $2, 'Revoked Key', 'sk-revoked', 'hash-revoked', '{}', 60, 100000, 10, clock_timestamp())
+       ON CONFLICT (id) DO NOTHING`,
+      [VK_A, ORG_A, VK_REVOKED],
+    );
+
+    redisCluster = await startDisposableRedis();
+    redis = new Redis({
+      host: redisCluster.host,
+      port: redisCluster.port,
+      username: redisCluster.appUsername,
+      password: redisCluster.appPassword,
+      maxRetriesPerRequest: 1,
+      enableReadyCheck: true,
+      lazyConnect: true,
+    });
+    await redis.connect();
+    globalGen = `${await inspectRedisRunId(redis)}|1`;
+  });
+
+  beforeEach(async () => {
+    fenced = false;
+    await ownerPool.query('UPDATE public.gateway_control SET gateway_epoch = 1 WHERE id = 1');
+    await ownerPool.query(
+      'UPDATE public.organizations SET monthly_budget_microdollars = 10000 WHERE id = $1',
+      [ORG_A],
+    );
+    // Hydrate Redis admission gates & generations for ORG_A
+    const orgCtrl = orgPeriodControlKeys(ORG_A, billingPeriod);
+    const orgGenKeys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+
+    await redis.del(
+      GLOBAL_ADMISSION_GATE_KEY,
+      GLOBAL_ADMISSION_GENERATION_KEY,
+      orgCtrl.budgetGate,
+      orgCtrl.activeGeneration,
+      orgGenKeys.settledSpend,
+      orgGenKeys.resTotal,
+      orgGenKeys.resExp,
+      orgGenKeys.resAmt,
+      orgGenKeys.resOwner,
+      orgGenKeys.attemptState,
+      orgGenKeys.pendingSettle,
+      orgGenKeys.pendingTotal,
+    );
+
+    await redis.mset({
+      [GLOBAL_ADMISSION_GATE_KEY]: 'ready',
+      [GLOBAL_ADMISSION_GENERATION_KEY]: globalGen,
+      [orgCtrl.budgetGate]: 'ready',
+      [orgCtrl.activeGeneration]: orgGen,
+      [orgGenKeys.settledSpend]: '0',
+      [orgGenKeys.resTotal]: '0',
+      [orgGenKeys.expiredHoldTotal]: '0',
+      [orgGenKeys.pendingTotal]: '0',
+    });
+  });
+
+  afterAll(async () => {
+    redis?.disconnect();
+    await redisCluster?.stop();
+    await appPool?.end();
+    await ownerPool?.end();
+    if (db) {
+      await db.drop();
+    }
+    if (cluster) {
+      await cluster.stop();
+    }
+  });
+
+  function makeOrchestrator(
+    dispatcher: ConstructorParameters<typeof AdmissionOrchestrator>[2],
+    pool = appPool,
+  ) {
+    return new AdmissionOrchestrator(pool, redis, dispatcher, {
+      gatewayInstanceId: GATEWAY_INSTANCE_ID,
+      gatewayEpoch: 1n,
+      fencing: {
+        isFenced: () => fenced,
+        getFencedReason: () => (fenced ? 'fixture fence' : null),
+        registerActiveStream: () => () => {},
+      },
+      concurrencyLimits: { global: 20, org: 10, provider: 10 },
+    });
+  }
+
+  function baseInput(
+    overrides: Partial<Parameters<AdmissionOrchestrator['admitAndDispatch']>[0]> = {},
+  ) {
+    const rawBody = {
+      model: MOCK_DETERMINISTIC_MODEL.modelId,
+      messages: [{ role: 'user', content: 'Hello Switchyard' }],
+    };
+    const now = Date.now();
+    return {
+      principal: {
+        type: 'virtual_key' as const,
+        orgId: ORG_A,
+        keyId: VK_A,
+        keyPolicy: {
+          allowedModels: [MOCK_DETERMINISTIC_MODEL.modelId],
+          rpmLimit: 60,
+          tpmLimit: 100_000,
+          concurrentStreamLimit: 10,
+          exactCacheEnabled: false,
+          semanticCacheEnabled: false,
+          piiRedactionEnabled: false,
+          storePayloads: false,
+        },
+      },
+      rawBody,
+      rawBodyBytes: Buffer.byteLength(JSON.stringify(rawBody)),
+      leaseTtlMs: 30_000,
+      deadlineAt: new Date(now + 20_000),
+      hardDeadlineAt: new Date(now + 15_000),
+      ...overrides,
+    };
+  }
+
+  it('1. Happy path: admits, reserves in Redis, inserts reserved attempt, dispatches once, stages completion in Redis and finalizes the logical request', async () => {
+    const mock = new SyntheticMockDispatcher({
+      actualCostMicrodollars: 450n,
+      tokensIn: 10,
+      tokensOut: 20,
+    });
+    const spy = createDispatchSpy({
+      async dispatch(request) {
+        const { rows } = await ownerPool.query<{ status: string }>(
+          'SELECT status FROM public.provider_attempts WHERE attempt_id = $1',
+          [request.attemptId],
+        );
+        if (rows[0]?.status !== 'reserved') throw new Error('Reserved attempt is not durable');
+        return mock.dispatch(request);
+      },
+    });
+    const orchestrator = makeOrchestrator(spy);
+
+    const res = await orchestrator.admitAndDispatch(baseInput());
+
+    expect(spy.calls).toHaveLength(1);
+    expect(res.logicalRequest.status).toBe('completed');
+    expect(res.logicalRequest.attemptCount).toBe(1);
+    expect(res.logicalRequest.finalProvider).toBe(MOCK_DETERMINISTIC_MODEL.provider);
+    expect(res.logicalRequest.finalModel).toBe(MOCK_DETERMINISTIC_MODEL.modelId);
+    expect(res.attemptResult.outcome).toBe('completed');
+
+    const attemptRow = await withTenant(appPool, ORG_A, async (client) => {
+      const r = await client.query<{
+        status: string;
+        cost_status: string;
+        actual_cost_microdollars: string;
+      }>(
+        `SELECT status, cost_status, actual_cost_microdollars::text
+         FROM public.provider_attempts
+         WHERE attempt_id = $1`,
+        [res.attemptId],
+      );
+      return r.rows[0];
+    });
+
+    expect(attemptRow).toEqual({
+      status: 'reserved',
+      cost_status: 'estimated',
+      actual_cost_microdollars: null,
+    });
+
+    const orgGenKeys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+    const attemptState = await redis.hget(orgGenKeys.attemptState, res.attemptId);
+    expect(attemptState).toBe('PENDING_SETTLE');
+    expect(JSON.parse((await redis.hget(orgGenKeys.pendingSettle, res.attemptId))!)).toMatchObject({
+      ledgerOutcome: 'completed',
+      actualCost: '450',
+    });
+  });
+
+  it('2. Budget rejection: Redis REJECTED_BUDGET prevents PG attempt insert and dispatches zero times', async () => {
+    const spy = createDispatchSpy(new SyntheticMockDispatcher());
+    const orchestrator = makeOrchestrator(spy);
+
+    await ownerPool.query(
+      'UPDATE public.organizations SET monthly_budget_microdollars = 1 WHERE id = $1',
+      [ORG_A],
+    );
+    await expect(orchestrator.admitAndDispatch(baseInput())).rejects.toMatchObject({
+      code: 'BUDGET_EXCEEDED',
+    });
+
+    expect(spy.calls).toHaveLength(0);
+  });
+
+  it('3. Revoked virtual key & epoch mismatch: PG rolls back, Redis reservation is narrowly cancelled, zero dispatches', async () => {
+    const spy = createDispatchSpy(new SyntheticMockDispatcher());
+    const orchestrator = makeOrchestrator(spy);
+
+    // 3a. Revoked virtual key
+    let rejectedKeyErr: unknown;
+    try {
+      await orchestrator.admitAndDispatch(
+        baseInput({ principal: { ...baseInput().principal, keyId: VK_REVOKED } }),
+      );
+    } catch (err) {
+      rejectedKeyErr = err;
+    }
+    expect(rejectedKeyErr).toBeInstanceOf(AdmissionRejectedError);
+    expect((rejectedKeyErr as AdmissionRejectedError).code).toBe('KEY_REVOKED');
+    expect(spy.calls).toHaveLength(0);
+
+    const orgGenKeys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+    const revokedAttemptId = (rejectedKeyErr as AdmissionRejectedError).attemptId!;
+    expect(await redis.hget(orgGenKeys.attemptState, revokedAttemptId)).toBe('CANCELLED');
+
+    // 3b. Epoch mismatch between recorded process authority and PostgreSQL.
+    await ownerPool.query('UPDATE public.gateway_control SET gateway_epoch = 2 WHERE id = 1');
+    let rejectedEpochErr: unknown;
+    try {
+      await orchestrator.admitAndDispatch(baseInput());
+    } catch (err) {
+      rejectedEpochErr = err;
+    }
+    expect(rejectedEpochErr).toBeInstanceOf(AdmissionRejectedError);
+    expect((rejectedEpochErr as AdmissionRejectedError).code).toBe('GATEWAY_FENCED');
+    expect(spy.calls).toHaveLength(0);
+
+    const epochAttemptId = (rejectedEpochErr as AdmissionRejectedError).attemptId!;
+    expect(await redis.hget(orgGenKeys.attemptState, epochAttemptId)).toBe('CANCELLED');
+  });
+
+  it('4. Ambiguous PG commit: preserves Redis hold (RESERVED_ACTIVE) and does NOT dispatch', async () => {
+    const spy = createDispatchSpy(new SyntheticMockDispatcher());
+    const pool = new Proxy(appPool, {
+      get(target, property, receiver) {
+        if (property !== 'connect') return Reflect.get(target, property, receiver);
+        return async () => {
+          const client = await target.connect();
+          const query = client.query.bind(client);
+          const release = client.release.bind(client);
+          let inserted = false;
+          client.query = (async (statement: string | pg.QueryConfig, values?: unknown[]) => {
+            const result =
+              typeof statement === 'string'
+                ? await query(statement, values)
+                : await query(statement);
+            const sql = typeof statement === 'string' ? statement : statement.text;
+            if (sql.includes('INSERT INTO public.provider_attempts')) inserted = true;
+            if (inserted && sql === 'COMMIT') throw new Error('Simulated lost COMMIT response');
+            return result;
+          }) as typeof client.query;
+          client.release = (error) => {
+            client.query = query;
+            client.release = release;
+            release(error);
+          };
+          return client;
+        };
+      },
+    });
+    const orchestrator = makeOrchestrator(spy, pool);
+
+    let ambiguousErr: unknown;
+    try {
+      await orchestrator.admitAndDispatch(baseInput());
+    } catch (err) {
+      ambiguousErr = err;
+    }
+
+    expect(ambiguousErr).toBeInstanceOf(AmbiguousAdmissionCommitError);
+    expect(spy.calls).toHaveLength(0);
+
+    const err = ambiguousErr as AmbiguousAdmissionCommitError;
+    const orgGenKeys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+    expect(await redis.hget(orgGenKeys.attemptState, err.attemptId)).toBe('RESERVED_ACTIVE');
+    const { rows } = await ownerPool.query<{ status: string }>(
+      'SELECT status FROM public.provider_attempts WHERE attempt_id = $1',
+      [err.attemptId],
+    );
+    expect(rows).toEqual([{ status: 'reserved' }]);
+  });
+
+  it('rejects an expired deadline, client abort or process fence before dispatch', async () => {
+    const spy = createDispatchSpy(new SyntheticMockDispatcher());
+    const orchestrator = makeOrchestrator(spy);
+    await expect(
+      orchestrator.admitAndDispatch(
+        baseInput({
+          hardDeadlineAt: new Date(Date.now() - 1000),
+        }),
+      ),
+    ).rejects.toThrow(AttemptDeadlineElapsedError);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      orchestrator.admitAndDispatch(baseInput({ signal: controller.signal })),
+    ).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    fenced = true;
+    await expect(orchestrator.admitAndDispatch(baseInput())).rejects.toThrow('Gateway is fenced');
+    expect(spy.calls).toHaveLength(0);
+  });
+
+  it('rejects a tenant policy requiring unavailable PII redaction', async () => {
+    const input = baseInput();
+    const spy = createDispatchSpy(new SyntheticMockDispatcher());
+    const orchestrator = makeOrchestrator(spy);
+    await expect(
+      orchestrator.admitAndDispatch({
+        ...input,
+        principal: {
+          ...input.principal,
+          keyPolicy: { ...input.principal.keyPolicy, piiRedactionEnabled: true },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'PII_REDACTION_UNAVAILABLE' });
+    expect(spy.calls).toHaveLength(0);
+  });
+
+  it('6. Duplicate attempt finalization is idempotent & logical request terminal conflict throws', async () => {
+    const spy = createDispatchSpy(new SyntheticMockDispatcher());
+    const orchestrator = makeOrchestrator(spy);
+
+    const res = await orchestrator.admitAndDispatch(baseInput());
+
+    // Duplicate attempt finalization should be a safe no-op
+    const finalizer = new GatewayAttemptFinalizer(appPool, redis, {
+      orgGeneration: orgGen,
+      globalGeneration: globalGen,
+    });
+    await expect(
+      finalizer.finalizeAttempt(
+        {
+          attemptId: res.attemptId,
+          orgId: ORG_A,
+          owner: 'gateway_runtime',
+          gatewayInstanceId: GATEWAY_INSTANCE_ID,
+          gatewayEpoch: 1n,
+        },
+        {
+          outcome: 'pre_token_error',
+          httpStatus: 502,
+          tokensIn: 0,
+          tokensOut: 0,
+          durationMs: 1,
+          actualCostMicrodollars: 0n,
+          errorCode: 'DUPLICATE_SHOULD_NOOP',
+        },
+      ),
+    ).resolves.toBeUndefined();
+
+    // Conflicting logical request terminal status throws LogicalRequestTerminalConflictError
+    await expect(
+      finalizeLogicalRequest(appPool, {
+        requestId: res.requestId,
+        orgId: ORG_A,
+        status: 'failed',
+        errorCode: 'CONFLICT',
+      }),
+    ).rejects.toThrowError(LogicalRequestTerminalConflictError);
+  });
+});
