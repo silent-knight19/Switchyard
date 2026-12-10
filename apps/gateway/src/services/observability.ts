@@ -116,7 +116,14 @@ export function decodeTraceCursor(raw: unknown): TraceCursor {
     if (Number.isNaN(parsedDate.getTime()) || !isValidUuid(requestId)) {
       throw new Error('Invalid cursor fields');
     }
-    return { createdAt: parsedDate.toISOString(), requestId };
+    // Preserve PostgreSQL's microseconds in the opaque cursor; Date truncates them.
+    if (
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\d{3})?Z$/.test(createdAt) ||
+      parsedDate.toISOString().slice(0, 23) !== createdAt.slice(0, 23)
+    ) {
+      throw new Error('Noncanonical cursor timestamp');
+    }
+    return { createdAt, requestId };
   } catch {
     throw new ObservabilityError('INVALID_INPUT', 'Invalid pagination cursor.');
   }
@@ -171,6 +178,7 @@ export interface UsageBudgetSummary {
   remainingBudgetMicrodollars: string;
   confirmedBaseCostMicrodollars: string;
   estimatedBaseCostMicrodollars: string;
+  reservedEstimateMicrodollars: string;
   costAdjustmentsMicrodollars: string;
   logicalRequestCount: number;
   providerAttemptCount: number;
@@ -358,56 +366,51 @@ export class ObservabilityService {
 
     try {
       return await withTenant(this.pool, orgId, async (client) => {
-        const orgResult = await client.query<{ monthly_budget_microdollars: string }>(
-          `SELECT monthly_budget_microdollars::text AS monthly_budget_microdollars
-           FROM organizations
-           WHERE id = $1`,
-          [orgId],
-        );
-
-        if (orgResult.rows.length === 0) {
-          throw new ObservabilityError('NOT_FOUND', 'Organization not found.');
-        }
-
-        const monthlyBudget = toBigInt(orgResult.rows[0]!.monthly_budget_microdollars);
-
-        const reqCountResult = await client.query<{ logical_request_count: string }>(
-          `SELECT COUNT(*)::text AS logical_request_count
-           FROM gateway_requests
-           WHERE org_id = $1 AND billing_period = $2`,
-          [orgId, billingPeriod],
-        );
-
-        // Aggregate provider_attempts and provider_cost_adjustments separately to prevent join duplication
-        const attemptAggResult = await client.query<{
+        // One PostgreSQL statement gives all aggregates the same MVCC snapshot.
+        const result = await client.query<{
+          monthly_budget_microdollars: string;
+          logical_request_count: string;
           provider_attempt_count: string;
           confirmed_base_cost: string;
           estimated_base_cost: string;
-        }>(
-          `SELECT
-             COUNT(*)::text AS provider_attempt_count,
-             COALESCE(SUM(effective_cost_microdollars) FILTER (WHERE cost_status = 'confirmed'), 0)::text AS confirmed_base_cost,
-             COALESCE(SUM(effective_cost_microdollars) FILTER (WHERE cost_status = 'estimated'), 0)::text AS estimated_base_cost
-           FROM provider_attempts
-           WHERE org_id = $1 AND billing_period = $2`,
-          [orgId, billingPeriod],
-        );
-
-        const adjustmentAggResult = await client.query<{
+          reserved_estimate: string;
           total_adjustments: string;
         }>(
-          `SELECT
-             COALESCE(SUM(pca.delta_microdollars), 0)::text AS total_adjustments
-           FROM provider_cost_adjustments pca
-           INNER JOIN provider_attempts pa
-             ON pa.attempt_id = pca.attempt_id AND pa.org_id = pca.org_id
-           WHERE pca.org_id = $1 AND pa.billing_period = $2`,
+          `SELECT o.monthly_budget_microdollars::text,
+             (SELECT COUNT(*)::text FROM gateway_requests
+                WHERE org_id = o.id AND billing_period = $2) AS logical_request_count,
+             a.provider_attempt_count, a.confirmed_base_cost, a.estimated_base_cost,
+             a.reserved_estimate,
+             (SELECT COALESCE(SUM(pca.delta_microdollars), 0)::text
+                FROM provider_cost_adjustments pca
+                JOIN provider_attempts pa ON pa.attempt_id = pca.attempt_id
+                  AND pa.org_id = pca.org_id
+                WHERE pca.org_id = o.id AND pa.billing_period = $2
+                  AND pa.status IN ('settled', 'interrupted')) AS total_adjustments
+           FROM organizations o
+           CROSS JOIN LATERAL (
+             SELECT COUNT(*)::text AS provider_attempt_count,
+               COALESCE(SUM(effective_cost_microdollars) FILTER
+                 (WHERE status IN ('settled', 'interrupted') AND cost_status = 'confirmed'), 0)::text AS confirmed_base_cost,
+               COALESCE(SUM(effective_cost_microdollars) FILTER
+                 (WHERE status IN ('settled', 'interrupted') AND cost_status = 'estimated'), 0)::text AS estimated_base_cost,
+               COALESCE(SUM(estimated_cost_microdollars) FILTER
+                 (WHERE status = 'reserved'), 0)::text AS reserved_estimate
+             FROM provider_attempts WHERE org_id = o.id AND billing_period = $2
+           ) a
+           WHERE o.id = $1`,
           [orgId, billingPeriod],
         );
 
-        const confirmedBaseCost = toBigInt(attemptAggResult.rows[0]?.confirmed_base_cost);
-        const estimatedBaseCost = toBigInt(attemptAggResult.rows[0]?.estimated_base_cost);
-        const costAdjustments = toBigInt(adjustmentAggResult.rows[0]?.total_adjustments);
+        const row = result.rows[0];
+        if (!row) {
+          throw new ObservabilityError('NOT_FOUND', 'Organization not found.');
+        }
+
+        const monthlyBudget = toBigInt(row.monthly_budget_microdollars);
+        const confirmedBaseCost = toBigInt(row.confirmed_base_cost);
+        const estimatedBaseCost = toBigInt(row.estimated_base_cost);
+        const costAdjustments = toBigInt(row.total_adjustments);
         const canonicalSpend = confirmedBaseCost + estimatedBaseCost + costAdjustments;
         const remainingBudget = monthlyBudget - canonicalSpend;
 
@@ -423,11 +426,12 @@ export class ObservabilityService {
           }),
           confirmedBaseCostMicrodollars: serializeMicrodollars(confirmedBaseCost),
           estimatedBaseCostMicrodollars: serializeMicrodollars(estimatedBaseCost),
+          reservedEstimateMicrodollars: serializeMicrodollars(toBigInt(row.reserved_estimate)),
           costAdjustmentsMicrodollars: serializeMicrodollars(costAdjustments, {
             allowNegative: true,
           }),
-          logicalRequestCount: Number(reqCountResult.rows[0]?.logical_request_count ?? '0'),
-          providerAttemptCount: Number(attemptAggResult.rows[0]?.provider_attempt_count ?? '0'),
+          logicalRequestCount: Number(row.logical_request_count),
+          providerAttemptCount: Number(row.provider_attempt_count),
         };
       });
     } catch (err) {
@@ -670,6 +674,7 @@ export class ObservabilityService {
           error_code: string | null;
           admitted_at: Date;
           created_at: Date;
+          cursor_created_at: string;
           finalized_at: Date | null;
         }>(
           `SELECT
@@ -689,6 +694,7 @@ export class ObservabilityService {
              error_code,
              admitted_at,
              created_at,
+             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
              finalized_at
            FROM gateway_requests
            WHERE ${conditions.join(' AND ')}
@@ -719,10 +725,13 @@ export class ObservabilityService {
           finalizedAt: toNullableIsoString(r.finalized_at),
         }));
 
-        const lastItem = items.at(-1);
+        const lastRow = rows.at(-1);
         const nextCursor =
-          hasMore && lastItem
-            ? encodeTraceCursor({ createdAt: lastItem.createdAt, requestId: lastItem.requestId })
+          hasMore && lastRow
+            ? encodeTraceCursor({
+                createdAt: lastRow.cursor_created_at,
+                requestId: lastRow.request_id,
+              })
             : null;
 
         return { items, nextCursor, hasMore };
@@ -895,10 +904,12 @@ export class ObservabilityService {
 
         const attempts: ProviderAttemptDetail[] = attemptsResult.rows.map((att) => {
           const effective = toBigInt(att.effective_cost_microdollars);
-          if (att.cost_status === 'confirmed') {
-            confirmedBaseCost += effective;
-          } else {
-            estimatedBaseCost += effective;
+          if (att.status !== 'reserved') {
+            if (att.cost_status === 'confirmed') {
+              confirmedBaseCost += effective;
+            } else {
+              estimatedBaseCost += effective;
+            }
           }
 
           return {

@@ -28,6 +28,7 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
   let db: DisposableDatabase;
   let appPool: pg.Pool;
   let ownerPool: pg.Pool;
+  let workerPool: pg.Pool;
   let service: ObservabilityService;
 
   beforeAll(async () => {
@@ -52,6 +53,9 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
     ownerPool = new pg.Pool({ connectionString: db.url });
     appPool = new pg.Pool({
       connectionString: roleConnectionString(db.url, 'gateway_app', passwords.gateway_app),
+    });
+    workerPool = new pg.Pool({
+      connectionString: roleConnectionString(db.url, 'gateway_worker', passwords.gateway_worker),
     });
     service = new ObservabilityService({ pool: appPool });
 
@@ -117,6 +121,7 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
 
   afterAll(async () => {
     await appPool?.end();
+    await workerPool?.end();
     await ownerPool?.end();
     await db?.drop();
     await cluster?.stop();
@@ -125,8 +130,7 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
   it('SW-4.4.3: deletes only expired trace_payloads, is idempotent, and preserves financial records', async () => {
     const now = new Date('2026-12-10T12:00:00.000Z');
     const firstSweep = await runTraceRetentionSweep({
-      pool: appPool,
-      orgIds: [ORG_A],
+      pool: workerPool,
       now,
       batchSize: 10,
     });
@@ -135,8 +139,7 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
 
     // Idempotent second sweep
     const secondSweep = await runTraceRetentionSweep({
-      pool: appPool,
-      orgIds: [ORG_A],
+      pool: workerPool,
       now,
       batchSize: 10,
     });
