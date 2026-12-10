@@ -328,6 +328,25 @@ export interface RequestDetail {
   attempts: ProviderAttemptDetail[];
 }
 
+export type TracePayloadStatus =
+  | 'available'
+  | 'truncated'
+  | 'omitted_by_policy'
+  | 'unavailable'
+  | 'expired';
+
+export interface RequestPayloadResult {
+  requestId: string;
+  orgId: string;
+  status: TracePayloadStatus;
+  piiRedactionApplied: boolean;
+  piiRedactedCount: number;
+  truncated: boolean;
+  expiresAt: string | null;
+  requestBody: unknown | null;
+  responseText: string | null;
+}
+
 export class ObservabilityService {
   private readonly pool: pg.Pool;
 
@@ -953,6 +972,125 @@ export class ObservabilityService {
         throw err;
       }
       throw new ObservabilityError('DATABASE_ERROR', 'Failed to query request detail.', {
+        cause: err,
+      });
+    }
+  }
+
+  async getRequestPayload(
+    orgId: string,
+    requestId: string,
+    now: Date = new Date(),
+  ): Promise<RequestPayloadResult> {
+    if (!isValidUuid(requestId)) {
+      throw new ObservabilityError('INVALID_INPUT', 'Invalid requestId.');
+    }
+
+    try {
+      return await withTenant(this.pool, orgId, async (client) => {
+        const reqResult = await client.query<{
+          request_id: string;
+          org_id: string;
+          pii_redacted_count: number;
+          created_at: Date;
+          store_payloads: boolean;
+        }>(
+          `SELECT
+             gr.request_id,
+             gr.org_id,
+             gr.pii_redacted_count,
+             gr.created_at,
+             vk.store_payloads
+           FROM gateway_requests gr
+           INNER JOIN virtual_keys vk
+             ON vk.id = gr.virtual_key_id AND vk.org_id = gr.org_id
+           WHERE gr.org_id = $1 AND gr.request_id = $2`,
+          [orgId, requestId],
+        );
+
+        if (reqResult.rows.length === 0) {
+          throw new ObservabilityError('NOT_FOUND', 'Request not found.');
+        }
+
+        const reqRow = reqResult.rows[0]!;
+        const piiRedactedCount = reqRow.pii_redacted_count;
+        const piiRedactionApplied = piiRedactedCount > 0;
+
+        if (!reqRow.store_payloads) {
+          return {
+            requestId: reqRow.request_id,
+            orgId: reqRow.org_id,
+            status: 'omitted_by_policy',
+            piiRedactionApplied,
+            piiRedactedCount,
+            truncated: false,
+            expiresAt: null,
+            requestBody: null,
+            responseText: null,
+          };
+        }
+
+        const payloadResult = await client.query<{
+          request_body: unknown | null;
+          response_text: string | null;
+          truncated: boolean;
+          expires_at: Date;
+        }>(
+          `SELECT request_body, response_text, truncated, expires_at
+           FROM trace_payloads
+           WHERE org_id = $1 AND request_id = $2`,
+          [orgId, requestId],
+        );
+
+        if (payloadResult.rows.length === 0) {
+          const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+          const isExpiredByAge = now.getTime() - new Date(reqRow.created_at).getTime() >= sevenDaysMs;
+          return {
+            requestId: reqRow.request_id,
+            orgId: reqRow.org_id,
+            status: isExpiredByAge ? 'expired' : 'unavailable',
+            piiRedactionApplied,
+            piiRedactedCount,
+            truncated: false,
+            expiresAt: null,
+            requestBody: null,
+            responseText: null,
+          };
+        }
+
+        const payloadRow = payloadResult.rows[0]!;
+        const expiresAt = new Date(payloadRow.expires_at);
+        if (expiresAt.getTime() <= now.getTime()) {
+          return {
+            requestId: reqRow.request_id,
+            orgId: reqRow.org_id,
+            status: 'expired',
+            piiRedactionApplied,
+            piiRedactedCount,
+            truncated: false,
+            expiresAt: expiresAt.toISOString(),
+            requestBody: null,
+            responseText: null,
+          };
+        }
+
+        return {
+          requestId: reqRow.request_id,
+          orgId: reqRow.org_id,
+          status: payloadRow.truncated ? 'truncated' : 'available',
+          piiRedactionApplied,
+          piiRedactedCount,
+          truncated: payloadRow.truncated,
+          expiresAt: expiresAt.toISOString(),
+          requestBody: payloadRow.request_body,
+          responseText: payloadRow.response_text,
+        };
+      });
+    } catch (err) {
+      if (err instanceof ObservabilityError) {
+        throw err;
+      }
+      throw new ObservabilityError('DATABASE_ERROR', 'Failed to query request payload.', {
         cause: err,
       });
     }
