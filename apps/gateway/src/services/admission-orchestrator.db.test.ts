@@ -638,6 +638,45 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
       expect(rows).toEqual(
         deny ? [{ attempt_number: 1 }] : [{ attempt_number: 1 }, { attempt_number: 2 }],
       );
+      let expectedSpend = deny ? 9400n : 0n;
+      for (const { request } of spy.calls) {
+        const pending = decodeCompletion(
+          (await redis.hget(keys.pendingSettle, request.attemptId))!,
+        );
+        expect(pending).toBeDefined();
+        if (!pending) throw new Error('Missing pending completion');
+        const payload = {
+          attemptId: request.attemptId,
+          requestId,
+          orgId: ORG_A,
+          billingPeriod,
+          outcome: pending.ledgerOutcome,
+          tokensIn: pending.inputTokens ?? null,
+          tokensOut: pending.outputTokens ?? null,
+          durationMs: pending.durationMs ?? null,
+          httpStatus: pending.httpStatus ?? null,
+          actualCostMicrodollars: pending.actualCost ?? null,
+          costStatus:
+            pending.actualCost === undefined ? ('estimated' as const) : ('confirmed' as const),
+        };
+        const options = { pgPool: workerPool, redis };
+        const settled = await persistAttemptAndAck(payload, options);
+        expect(settled.status).toBe('acked');
+        expect((await persistAttemptAndAck(payload, options)).status).toBe('already_acked');
+        expectedSpend += BigInt(settled.effectiveCostMicrodollars);
+      }
+      expect(await redis.get(keys.settledSpend)).toBe(expectedSpend.toString());
+      expect(await redis.get(keys.pendingTotal)).toBe('0');
+      const settled = await withTenant(appPool, ORG_A, (client) =>
+        client.query(
+          'SELECT status, cost_status FROM public.provider_attempts WHERE request_id = $1 ORDER BY attempt_number',
+          [requestId],
+        ),
+      );
+      expect(settled.rows).toEqual([
+        { status: 'settled', cost_status: 'estimated' },
+        ...(deny ? [] : [{ status: 'settled', cost_status: 'confirmed' }]),
+      ]);
     },
   );
 

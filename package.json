@@ -14,6 +14,7 @@
     "lint": "pnpm -r --filter=!switchyard lint",
     "seed:dev": "pnpm --filter @switchyard/gateway build && node apps/gateway/dist/db/seed-dev.js",
     "test": "pnpm -r --filter=!switchyard test",
+    "test:phase3": "pnpm test && pnpm test:db",
     "test:mock-demo": "pnpm --filter @switchyard/gateway test:db src/services/admission-orchestrator.db.test.ts",
     "test:db": "pnpm --filter @switchyard/gateway test:db",
     "test:integration": "INTEGRATION_TESTS=required pnpm -r --filter=!switchyard test",

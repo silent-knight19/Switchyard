@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { request as httpRequest, type ServerResponse } from 'node:http';
+import { createServer, request as httpRequest, type ServerResponse } from 'node:http';
 import fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
+import { loopbackMockResponseSource } from '../providers/loopback-mock.js';
 import { upstreamLimits } from '../providers/https-transport.js';
 import {
   mockResponseSource,
@@ -23,7 +24,10 @@ import type { NormalizedAttemptResult } from '../providers/contracts.js';
 
 const encode = (data: string) => new TextEncoder().encode(data);
 const frame = 'data: {"kind":"content","text":"hello"}\n\n';
-const body = { model: 'mock-deterministic-v1', messages: [{ role: 'user', content: 'fixture' }] };
+const body = {
+  model: 'mock-deterministic-v1',
+  messages: [{ role: 'user' as const, content: 'fixture' }],
+};
 const success: NormalizedAttemptResult = {
   outcome: 'completed',
   httpStatus: 200,
@@ -64,6 +68,7 @@ function fixture(
         attemptId: 'attempt',
         requestId: 'request',
         model: body.model,
+        payload: body,
         provider: 'mock',
         hardDeadlineAt: input.hardDeadlineAt,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -169,6 +174,147 @@ describe('Phase 3.2 Fastify transport', () => {
       expect(entries.join('')).toContain('INVALID_REQUEST');
       expect(entries.join('')).not.toContain('private-input-sentinel');
     } finally {
+      await app.close();
+    }
+  });
+
+  it('keeps client credentials and provider cookies on their respective sides of HTTP', async () => {
+    const seen: Record<string, string | string[] | undefined>[] = [];
+    const upstream = createServer((request, response) => {
+      seen.push(request.headers);
+      request.resume();
+      response.writeHead(200, {
+        'content-type': 'application/json',
+        'set-cookie': 'provider-private=fixture',
+        'x-provider-private': 'fixture',
+      });
+      response.end(
+        JSON.stringify({
+          choices: [{ message: { content: 'fixture reply' } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('Missing upstream port');
+    const { app } = fixture(loopbackMockResponseSource(address.port));
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/v1/chat/completions',
+        headers: {
+          authorization: 'Bearer caller-fixture',
+          cookie: 'caller=fixture',
+          host: 'untrusted-host.test',
+          'x-forwarded-host': 'untrusted-host.test',
+        },
+        payload: body,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(seen).toHaveLength(1);
+      const headers = seen[0]!;
+      expect(headers.host).toBe(`127.0.0.1:${address.port}`);
+      expect(headers.authorization).toBeUndefined();
+      expect(headers.cookie).toBeUndefined();
+      expect(headers['x-forwarded-host']).toBeUndefined();
+      expect(response.headers['set-cookie']).toBeUndefined();
+      expect(response.headers['x-provider-private']).toBeUndefined();
+    } finally {
+      await app.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('aborts nonstream upstream on premature client close and finalizes exactly once', async () => {
+    let notify!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notify = resolve;
+    });
+    let upstreamSignal: AbortSignal | undefined;
+    const { app, finalized } = fixture(async ({ signal }) => {
+      upstreamSignal = signal;
+      notify();
+      return new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    try {
+      const base = await app.listen({ host: '127.0.0.1', port: 0 });
+      const req = httpRequest(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      });
+      req.on('error', () => {});
+      req.end(JSON.stringify({ ...body, stream: false }));
+      await started;
+      req.destroy();
+      await expect.poll(() => finalized.map(({ outcome }) => outcome)).toEqual(['client_aborted']);
+      expect(upstreamSignal?.aborted).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('limits buffered bytes and process RSS with a paused loopback reader', async () => {
+    const frames = 1024;
+    const chunk = encode(
+      `data: ${JSON.stringify({ kind: 'content', text: 'x'.repeat(16_384) })}\n\n`,
+    );
+    let produced = 0;
+    let producedWhilePaused = 0;
+    let received = 0;
+    const { app, finalized } = fixture(async () => ({
+      contentType: 'text/event-stream',
+      attempt: success,
+      bytes: (async function* () {
+        for (let index = 0; index < frames; index++) {
+          produced++;
+          yield chunk;
+        }
+        yield encode('data: [DONE]\n\n');
+      })(),
+    }));
+    const baseRss = process.memoryUsage.rss();
+    let peakRss = baseRss;
+    const rssTimer = setInterval(() => {
+      peakRss = Math.max(peakRss, process.memoryUsage.rss());
+    }, 5);
+    try {
+      const base = await app.listen({ host: '127.0.0.1', port: 0 });
+      await new Promise<void>((resolve, reject) => {
+        const req = httpRequest(
+          `${base}/v1/chat/completions`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+          },
+          (response) => {
+            expect(response.statusCode).toBe(200);
+            response.once('data', () => {
+              response.pause();
+              setTimeout(() => {
+                producedWhilePaused = produced;
+                response.resume();
+              }, 50);
+            });
+            response.on('data', (bytes: Buffer) => {
+              received += bytes.byteLength;
+            });
+            response.once('end', resolve);
+            response.once('error', reject);
+          },
+        );
+        req.once('error', reject);
+        req.end(JSON.stringify({ ...body, stream: true }));
+      });
+      expect(received).toBeGreaterThan(16 * 1024 * 1024);
+      expect(producedWhilePaused).toBeGreaterThan(0);
+      expect(producedWhilePaused).toBeLessThan(frames / 2);
+      expect(peakRss - baseRss).toBeLessThan(96 * 1024 * 1024);
+      expect(finalized.map(({ outcome }) => outcome)).toEqual(['completed']);
+    } finally {
+      clearInterval(rssTimer);
       await app.close();
     }
   });
