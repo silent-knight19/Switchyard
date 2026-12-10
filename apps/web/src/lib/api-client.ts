@@ -9,6 +9,10 @@ import {
   type OrgSettings,
   type OrgUserItem,
   type ProviderCredentialItem,
+  type RequestDetail,
+  type RequestPayloadResult,
+  type TraceListQuery,
+  type TraceListResult,
   type UpdateProviderCredentialRequest,
   type UsageBudgetSummary,
   type UserRole,
@@ -267,4 +271,29 @@ export async function updateUserRole(userId: string, role: UserRole): Promise<Or
     method: 'PATCH',
     body: JSON.stringify({ role }),
   });
+}
+
+// SW-4.4.1 & SW-4.4.2: Trace explorer & protected payload access
+export async function listTraces(query: TraceListQuery = {}): Promise<TraceListResult> {
+  const params = new URLSearchParams();
+  if (query.from) params.set('from', query.from);
+  if (query.to) params.set('to', query.to);
+  if (query.status) params.set('status', query.status);
+  if (query.provider) params.set('provider', query.provider);
+  if (query.model) params.set('model', query.model);
+  if (query.virtualKeyId) params.set('virtualKeyId', query.virtualKeyId);
+  if (query.cursor) params.set('cursor', query.cursor);
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  return apiFetch<TraceListResult>(`/api/observability/traces${qs ? `?${qs}` : ''}`);
+}
+
+export async function getRequestDetail(requestId: string): Promise<RequestDetail> {
+  return apiFetch<RequestDetail>(`/api/observability/requests/${encodeURIComponent(requestId)}`);
+}
+
+export async function getRequestPayload(requestId: string): Promise<RequestPayloadResult> {
+  return apiFetch<RequestPayloadResult>(
+    `/api/observability/requests/${encodeURIComponent(requestId)}/payload`,
+  );
 }
