@@ -32,6 +32,7 @@ export interface OrgPeriodGenerationKeys {
   readonly attemptState: string;
   readonly resExp: string;
   readonly resAmt: string;
+  readonly resOwner: string;
   readonly resTotal: string;
   readonly expiredHoldTotal: string;
   readonly pendingSettle: string;
@@ -84,6 +85,7 @@ export function orgPeriodGenerationKeys(
     attemptState: `${prefix}:attempt_state`,
     resExp: `${prefix}:res_exp`,
     resAmt: `${prefix}:res_amt`,
+    resOwner: `${prefix}:res_owner`,
     resTotal: `${prefix}:res_total`,
     expiredHoldTotal: `${prefix}:expired_hold_total`,
     pendingSettle: `${prefix}:pending_settle`,
@@ -98,6 +100,7 @@ export function allGenerationKeyNames(keys: OrgPeriodGenerationKeys): string[] {
     keys.attemptState,
     keys.resExp,
     keys.resAmt,
+    keys.resOwner,
     keys.resTotal,
     keys.expiredHoldTotal,
     keys.pendingSettle,

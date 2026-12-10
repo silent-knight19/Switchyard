@@ -19,8 +19,21 @@ function validateRedisAmount(amount: bigint): bigint {
 
 export type SnapshotAttempt =
   | { attemptId: string; state: 'ACKED' }
-  | { attemptId: string; state: 'LEASE_EXPIRED_HOLD'; estimateMicrodollars: bigint }
-  | { attemptId: string; state: 'RESERVED_ACTIVE'; estimateMicrodollars: bigint; expiryMs: number }
+  | {
+      attemptId: string;
+      state: 'LEASE_EXPIRED_HOLD';
+      estimateMicrodollars: bigint;
+      gatewayEpoch: bigint;
+      hardDeadlineMs: number;
+    }
+  | {
+      attemptId: string;
+      state: 'RESERVED_ACTIVE';
+      estimateMicrodollars: bigint;
+      expiryMs: number;
+      gatewayEpoch: bigint;
+      hardDeadlineMs: number;
+    }
   | {
       attemptId: string;
       state: 'PENDING_SETTLE';
@@ -152,6 +165,13 @@ export async function stageGeneration(
           validateRedisAmount(attempt.estimateMicrodollars).toString(),
         );
       }
+      if (attempt.state === 'LEASE_EXPIRED_HOLD' || attempt.state === 'RESERVED_ACTIVE') {
+        pipe.hset(
+          keys.resOwner,
+          attempt.attemptId,
+          `${attempt.gatewayEpoch}:${attempt.hardDeadlineMs}`,
+        );
+      }
       if (attempt.state === 'RESERVED_ACTIVE') {
         pipe.zadd(keys.resExp, attempt.expiryMs, attempt.attemptId);
       }
@@ -193,6 +213,7 @@ export async function verifyStagedGeneration(
     attemptCount,
     adjustmentCount,
     amountCount,
+    ownerCount,
     leaseCount,
     pendingCount,
   ] = await Promise.all([
@@ -203,6 +224,7 @@ export async function verifyStagedGeneration(
     redis.hlen(keys.attemptState),
     redis.hlen(keys.appliedAdjustments),
     redis.hlen(keys.resAmt),
+    redis.hlen(keys.resOwner),
     redis.zcard(keys.resExp),
     redis.hlen(keys.pendingSettle),
   ]);
@@ -234,6 +256,10 @@ export async function verifyStagedGeneration(
   }
   if (
     amountCount !== snapshot.attempts.filter((attempt) => attempt.state !== 'ACKED').length ||
+    ownerCount !==
+      snapshot.attempts.filter(
+        (attempt) => attempt.state === 'LEASE_EXPIRED_HOLD' || attempt.state === 'RESERVED_ACTIVE',
+      ).length ||
     leaseCount !==
       snapshot.attempts.filter((attempt) => attempt.state === 'RESERVED_ACTIVE').length ||
     pendingCount !==
