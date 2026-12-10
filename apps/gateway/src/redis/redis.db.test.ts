@@ -133,7 +133,13 @@ describe('Redis safety, generation, and hydration (real Redis + PostgreSQL)', ()
       pendingTotalMicrodollars: 0n,
       attempts: [
         { attemptId: randomUUID(), state: 'ACKED' },
-        { attemptId: randomUUID(), state: 'LEASE_EXPIRED_HOLD', estimateMicrodollars: 250n },
+        {
+          attemptId: randomUUID(),
+          state: 'LEASE_EXPIRED_HOLD',
+          estimateMicrodollars: 250n,
+          gatewayEpoch: 1n,
+          hardDeadlineMs: Date.now(),
+        },
       ],
       appliedAdjustments: [{ adjustmentId: randomUUID(), deltaMicrodollars: 100n }],
     };

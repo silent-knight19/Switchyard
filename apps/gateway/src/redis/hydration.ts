@@ -68,10 +68,13 @@ async function readOrgPeriodSnapshot(
     const attemptsResult = await client.query<{
       attempt_id: string;
       status: string;
+      gateway_epoch: string;
+      hard_deadline_at: Date;
       estimated_cost_microdollars: string;
       effective_cost_microdollars: string;
     }>(
-      `SELECT attempt_id, status, estimated_cost_microdollars::text, effective_cost_microdollars::text
+      `SELECT attempt_id, status, gateway_epoch::text, hard_deadline_at,
+              estimated_cost_microdollars::text, effective_cost_microdollars::text
        FROM provider_attempts
        WHERE org_id = $1 AND billing_period = $2
        ORDER BY created_at ASC, attempt_id ASC`,
@@ -106,6 +109,8 @@ async function readOrgPeriodSnapshot(
           attemptId: row.attempt_id,
           state: 'LEASE_EXPIRED_HOLD',
           estimateMicrodollars: estimate,
+          gatewayEpoch: BigInt(row.gateway_epoch),
+          hardDeadlineMs: row.hard_deadline_at.getTime(),
         });
       } else {
         settledSpendMicrodollars += BigInt(row.effective_cost_microdollars);

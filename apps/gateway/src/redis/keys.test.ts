@@ -35,13 +35,14 @@ describe('Redis key layout and validation', () => {
       attemptState: `${orgId}:${period}:${gen}:attempt_state`,
       resExp: `${orgId}:${period}:${gen}:res_exp`,
       resAmt: `${orgId}:${period}:${gen}:res_amt`,
+      resOwner: `${orgId}:${period}:${gen}:res_owner`,
       resTotal: `${orgId}:${period}:${gen}:res_total`,
       expiredHoldTotal: `${orgId}:${period}:${gen}:expired_hold_total`,
       pendingSettle: `${orgId}:${period}:${gen}:pending_settle`,
       pendingTotal: `${orgId}:${period}:${gen}:pending_total`,
       appliedAdjustments: `${orgId}:${period}:${gen}:applied_adjustments`,
     });
-    expect(allGenerationKeyNames(keys)).toHaveLength(9);
+    expect(allGenerationKeyNames(keys)).toHaveLength(10);
   });
 
   it('rejects invalid orgId, billingPeriod, and generationId', () => {
