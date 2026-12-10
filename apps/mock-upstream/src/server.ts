@@ -671,8 +671,8 @@ export class MockServer {
         }
       }
 
-      const fixture = getFixture(fixtureId);
-      if (!fixture) {
+      const selectedFixture = getFixture(fixtureId);
+      if (!selectedFixture) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'application/json');
         res.end(
@@ -688,6 +688,11 @@ export class MockServer {
         return;
       }
 
+      const streamOptions = bodyObj.stream_options as { include_usage?: unknown } | undefined;
+      const fixture =
+        selectedFixture.type === 'sse' && streamOptions?.include_usage === true
+          ? { ...selectedFixture, includeUsageTail: true }
+          : selectedFixture;
       res.on('close', onClientClose);
 
       try {

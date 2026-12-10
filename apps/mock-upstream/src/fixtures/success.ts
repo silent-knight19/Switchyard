@@ -126,4 +126,16 @@ export const SUCCESS_SSE_FIXTURES: Record<string, SseFixture> = {
     ttftMs: 0,
     interChunkMs: 15,
   },
+  'sse.abort-window': {
+    type: 'sse',
+    id: 'sse.abort-window',
+    responseId: 'chatcmpl-mock-sse-abort-window',
+    created: 1700000000,
+    model: 'mock-chat-v1',
+    chunks: ['First token', 'Final token'],
+    usage: { prompt_tokens: 6, completion_tokens: 2, total_tokens: 8 },
+    finishReason: 'stop',
+    ttftMs: 0,
+    interChunkMs: 2500,
+  },
 };

@@ -1,5 +1,15 @@
+import { resolve } from 'node:path';
+import { request as httpRequest } from 'node:http';
+import { loopbackMockResponseSource } from '../providers/loopback-mock.js';
+import { installAuthorizationBoundary } from '../auth/authorization.js';
+import { SessionService } from '../auth/session.js';
+import { generateKeyMaterial } from '../auth/virtual-key.js';
+import { VirtualKeyAuthenticatorService } from '../auth/virtual-key-authenticator.js';
+import { VirtualKeyRateLimiter } from '../auth/virtual-key-rate-limiter.js';
+import { persistAttemptAndAck } from '../worker/persistence-worker.js';
+import { decodeCompletion } from '../worker/orphan-sweeper.js';
 import fastify from 'fastify';
-import { mockResponseSource, registerPrivateChatRoute } from '../proxy/chat-transport.js';
+import { registerPrivateChatRoute } from '../proxy/chat-transport.js';
 import { MAX_JSON_REPLY_BYTES } from '../proxy/response-transport.js';
 import crypto from 'node:crypto';
 import Redis from 'ioredis';
@@ -59,6 +69,7 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
   let db: DisposableDatabase;
   let appPool: pg.Pool;
   let ownerPool: pg.Pool;
+  let workerPool: pg.Pool;
   let redis: Redis;
   let redisCluster: DisposableRedisCluster;
   let globalGen: string;
@@ -88,6 +99,10 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
     ownerPool = new pg.Pool({ connectionString: db.url });
     appPool = new pg.Pool({
       connectionString: roleConnectionString(db.url, 'gateway_app', passwords.gateway_app),
+    });
+
+    workerPool = new pg.Pool({
+      connectionString: roleConnectionString(db.url, 'gateway_worker', passwords.gateway_worker),
     });
 
     // Seed gateway_control, org, active virtual key, and revoked virtual key
@@ -167,6 +182,7 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
     redis?.disconnect();
     await redisCluster?.stop();
     await appPool?.end();
+    await workerPool?.end();
     await ownerPool?.end();
     if (db) {
       await db.drop();
@@ -550,54 +566,218 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
     }
   });
 
-  it('runs both HTTP response modes through durable reservation and pending settlement', async () => {
+  it('authenticates a real key, settles both HTTP modes once, and denies budget, rate and revoked keys', async () => {
     const source = new SyntheticMockDispatcher();
     const orchestrator = makeOrchestrator(source);
     const app = fastify();
-    const input = baseInput();
-    app.addHook('onRequest', async (request) => {
-      request.principal = input.principal;
+    const origin = 'http://127.0.0.1:3000';
+    const sessionService = new SessionService({
+      pool: appPool,
+      environment: 'test',
+      cookieOptions: { secure: false, isProduction: false },
     });
-    const mockOpen = mockResponseSource(source);
-    const attempts: string[] = [];
+    installAuthorizationBoundary(app, {
+      sessionService,
+      trustedOrigin: origin,
+      virtualKeyAuthenticator: new VirtualKeyAuthenticatorService({
+        pool: appPool,
+        rateLimiter: new VirtualKeyRateLimiter(redis),
+      }),
+    });
+
+    const mintKey = async (rpm: number) => {
+      const material = generateKeyMaterial();
+      await ownerPool.query(
+        `INSERT INTO public.virtual_keys
+          (id, org_id, name, key_prefix, key_hash, allowed_models, rpm_limit, tpm_limit,
+           concurrent_stream_limit, pii_redaction_enabled, store_payloads)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 100000, 1, true, false)`,
+        [
+          material.id,
+          ORG_A,
+          material.id,
+          material.keyPrefix,
+          material.keyHash,
+          [MOCK_DETERMINISTIC_MODEL.modelId],
+          rpm,
+        ],
+      );
+      return material;
+    };
+
+    const request = (rawKey: string, stream = false) =>
+      app.inject({
+        method: 'POST',
+        url: '/v1/chat/completions',
+        headers: { authorization: `Bearer ${rawKey}` },
+        payload: {
+          model: MOCK_DETERMINISTIC_MODEL.modelId,
+          messages: [{ role: 'user', content: 'Synthetic fixture' }],
+          stream,
+        },
+      });
+    const sourcePath = resolve(process.cwd(), '../mock-upstream/src/server.ts');
+    const { createMockServer } = (await import(sourcePath)) as {
+      createMockServer: (options: { port: number; host: string }) => Promise<{
+        getPort(): number;
+        stop(): Promise<void>;
+        setActiveFixture(fixtureId: string): void;
+        getObservations(): { outcome: string }[];
+      }>;
+    };
+    const upstream = await createMockServer({ port: 0, host: '127.0.0.1' });
+    const mockOpen = loopbackMockResponseSource(upstream.getPort());
+    const attempts: { attemptId: string; requestId: string }[] = [];
     registerPrivateChatRoute(
       app,
       orchestrator,
-      async (request, stream) => {
-        const { rows } = await ownerPool.query<{ status: string }>(
-          'SELECT status FROM public.provider_attempts WHERE attempt_id = $1',
-          [request.attemptId],
-        );
-        if (rows[0]?.status !== 'reserved') throw new Error('Missing durable reservation');
-        attempts.push(request.attemptId);
-        return mockOpen(request, stream);
+      async (dispatch, stream) => {
+        await withTenant(appPool, ORG_A, async (client) => {
+          const { rows } = await client.query<{ status: string }>(
+            'SELECT status FROM public.provider_attempts WHERE attempt_id = $1',
+            [dispatch.attemptId],
+          );
+          if (rows[0]?.status !== 'reserved') throw new Error('Missing durable reservation');
+        });
+        attempts.push(dispatch);
+        return mockOpen(dispatch, stream);
       },
-      'http://127.0.0.1:3000',
+      origin,
     );
     try {
-      for (const stream of [true, false]) {
-        const response = await app.inject({
-          method: 'POST',
-          url: '/v1/chat/completions',
-          payload: { ...(input.rawBody as Record<string, unknown>), stream },
-        });
-        expect(response.statusCode).toBe(200);
-        if (stream) expect(response.body).toContain('data: [DONE]');
-      }
-      expect(new Set(attempts).size).toBe(2);
+      const active = await mintKey(60);
       const keys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
-      for (const id of attempts) {
-        expect(await redis.hget(keys.attemptState, id)).toBe('PENDING_SETTLE');
+      for (const stream of [true, false]) {
+        const response = await request(active.rawKey, stream);
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.body).toContain(stream ? 'world' : 'Deterministic mock response.');
+        if (stream) expect(response.body).toContain('data: [DONE]');
+        const { attemptId, requestId } = attempts.at(-1)!;
+        const metadata = decodeCompletion((await redis.hget(keys.pendingSettle, attemptId))!);
+        expect(metadata?.ledgerOutcome).toBe('completed');
+        const job = {
+          attemptId,
+          requestId,
+          billingPeriod,
+          orgId: ORG_A,
+          outcome: 'completed' as const,
+          tokensIn: metadata?.inputTokens ?? null,
+          tokensOut: metadata?.outputTokens ?? null,
+          durationMs: metadata?.durationMs ?? null,
+          httpStatus: metadata?.httpStatus ?? null,
+          actualCostMicrodollars: metadata?.actualCost ?? null,
+          costStatus: 'confirmed' as const,
+        };
+        const connections = { pgPool: workerPool, redis };
+        if (stream) {
+          await redis.del(GLOBAL_ADMISSION_GENERATION_KEY);
+          await expect(persistAttemptAndAck(job, connections)).rejects.toThrow(
+            'Redis generation missing',
+          );
+          expect(await redis.hget(keys.attemptState, attemptId)).toBe('PENDING_SETTLE');
+          await redis.set(GLOBAL_ADMISSION_GENERATION_KEY, globalGen);
+        }
+        const settled = await persistAttemptAndAck(job, connections);
+        expect(settled).toMatchObject({
+          status: 'acked',
+          effectiveCostMicrodollars: stream ? '2' : '4',
+        });
+        expect(await persistAttemptAndAck(job, connections)).toMatchObject({
+          status: 'already_acked',
+        });
       }
-      const finalized = await ownerPool.query<{ count: number }>(
-        `SELECT count(*)::int AS count FROM public.gateway_requests
-           WHERE status = 'completed' AND request_id IN
-             (SELECT request_id FROM public.provider_attempts WHERE attempt_id = ANY($1::uuid[]))`,
-        [attempts],
+      expect(new Set(attempts.map((attempt) => attempt.attemptId)).size).toBe(2);
+      expect(await redis.get(keys.settledSpend)).toBe('6');
+      expect(await redis.get(keys.pendingTotal)).toBe('0');
+      const finalized = await withTenant(appPool, ORG_A, async (client) =>
+        client.query(
+          `SELECT r.status, r.attempt_count, a.cost_status,
+                (SELECT count(*)::int FROM trace_payloads t WHERE t.request_id = r.request_id) AS traces
+           FROM public.gateway_requests r JOIN public.provider_attempts a USING (request_id, org_id)
+          WHERE a.attempt_id = ANY($1::uuid[])`,
+          [attempts.map((attempt) => attempt.attemptId)],
+        ),
       );
-      expect(finalized.rows[0]?.count).toBe(2);
+      expect(finalized.rows).toEqual(
+        Array.from({ length: 2 }, () => ({
+          status: 'completed',
+          attempt_count: 1,
+          cost_status: 'confirmed',
+          traces: 0,
+        })),
+      );
+
+      await ownerPool.query(
+        'UPDATE public.organizations SET monthly_budget_microdollars = 1 WHERE id = $1',
+        [ORG_A],
+      );
+      const budget = await request(active.rawKey);
+      expect(budget.json()).toMatchObject({ error: { code: 'BUDGET_EXCEEDED' } });
+      await ownerPool.query(
+        'UPDATE public.organizations SET monthly_budget_microdollars = 10000 WHERE id = $1',
+        [ORG_A],
+      );
+
+      const limited = await mintKey(1);
+      expect((await request(limited.rawKey)).statusCode).toBe(200);
+      expect((await request(limited.rawKey)).statusCode).toBe(429);
+
+      await ownerPool.query(
+        'UPDATE public.virtual_keys SET revoked_at = clock_timestamp() WHERE id = $1',
+        [active.id],
+      );
+      expect((await request(active.rawKey)).statusCode).toBe(401);
+      expect(attempts).toHaveLength(3);
+      expect(upstream.getObservations().map(({ outcome }) => outcome)).toEqual(
+        Array(3).fill('completed'),
+      );
+      const abortKey = await mintKey(60);
+      upstream.setActiveFixture('sse.abort-window');
+      const base = await app.listen({ host: '127.0.0.1', port: 0 });
+      await new Promise<void>((resolve, reject) => {
+        const req = httpRequest(
+          `${base}/v1/chat/completions`,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${abortKey.rawKey}`,
+              'content-type': 'application/json',
+            },
+          },
+          (response) => {
+            if (response.statusCode !== 200) {
+              response.resume();
+              reject(new Error('Mock did not open a stream'));
+              return;
+            }
+            response.once('data', () => {
+              response.destroy();
+              resolve();
+            });
+          },
+        );
+        req.once('error', reject);
+        req.end(
+          JSON.stringify({
+            model: MOCK_DETERMINISTIC_MODEL.modelId,
+            messages: [{ role: 'user', content: 'Synthetic fixture' }],
+            stream: true,
+          }),
+        );
+      });
+      const abortedAttempt = attempts.at(-1)!;
+      expect(attempts).toHaveLength(4);
+      await expect.poll(() => upstream.getObservations().at(-1)?.outcome).toBe('client_abort');
+      await expect
+        .poll(async () => {
+          const pending = await redis.hget(keys.pendingSettle, abortedAttempt.attemptId);
+          return pending ? decodeCompletion(pending)?.ledgerOutcome : undefined;
+        })
+        .toBe('client_aborted');
     } finally {
       await app.close();
+      await upstream.stop();
     }
   });
 });
