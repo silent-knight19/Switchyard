@@ -91,7 +91,7 @@ describe('SW-4.1: ObservabilityService & HTTP routes PostgreSQL integration', ()
     );
 
     const t1 = '2026-12-10T10:00:00.000Z';
-    const tEqual = '2026-12-10T11:00:00.000Z';
+    const tEqual = '2026-12-10T11:00:00.000123Z';
     const t4 = '2026-12-10T12:00:00.000Z';
 
     await ownerPool.query(
@@ -185,10 +185,11 @@ describe('SW-4.1: ObservabilityService & HTTP routes PostgreSQL integration', ()
       billingPeriod: '2026-12',
       monthlyBudgetMicrodollars: '5000000',
       confirmedBaseCostMicrodollars: '370000', // 100000 + 20000 + 250000
-      estimatedBaseCostMicrodollars: '50000',
+      estimatedBaseCostMicrodollars: '0',
+      reservedEstimateMicrodollars: '50000',
       costAdjustmentsMicrodollars: '10000', // +15000 - 5000
-      canonicalSpendMicrodollars: '430000', // 370000 + 50000 + 10000
-      remainingBudgetMicrodollars: '4570000', // 5000000 - 430000
+      canonicalSpendMicrodollars: '380000', // 370000 + 10000, excluding reserved
+      remainingBudgetMicrodollars: '4620000', // 5000000 - 380000
       logicalRequestCount: 4,
       providerAttemptCount: 4,
     });
@@ -200,6 +201,7 @@ describe('SW-4.1: ObservabilityService & HTTP routes PostgreSQL integration', ()
       monthlyBudgetMicrodollars: '2500000',
       confirmedBaseCostMicrodollars: '0',
       estimatedBaseCostMicrodollars: '0',
+      reservedEstimateMicrodollars: '0',
       costAdjustmentsMicrodollars: '0',
       canonicalSpendMicrodollars: '0',
       remainingBudgetMicrodollars: '2500000',
