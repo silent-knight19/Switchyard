@@ -3,6 +3,7 @@ const BILLING_PERIOD_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 const GENERATION_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export const GLOBAL_ADMISSION_GATE_KEY = 'gateway:admission_gate' as const;
+export const GLOBAL_REBUILD_REQUEST_KEY = 'gateway:admission_rebuild_request' as const;
 export const GLOBAL_ADMISSION_GENERATION_KEY = 'gateway:admission_generation' as const;
 
 export type AdmissionGateState = 'ready' | 'recovering';

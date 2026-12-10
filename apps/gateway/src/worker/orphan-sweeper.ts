@@ -27,6 +27,7 @@ export interface OrphanSweeperOptions {
 export interface OrphanSweeperResult {
   cursor: string;
   scanned: number;
+  oldestPendingAgeMs: number;
   retriedFailedJobs: number;
   repairedAckFromPg: number;
   enqueuedMissingJobs: number;
@@ -35,14 +36,18 @@ export interface OrphanSweeperResult {
 
 const pendingCompletion = z.object({
   ledgerOutcome: z.enum(ATTEMPT_OUTCOMES),
-  actualCost: z.string().optional(),
+  completedAtMs: z.number().int().nonnegative().optional(),
+  actualCost: z
+    .string()
+    .regex(/^(0|[1-9]\d{0,14}|1000000000000000)$/)
+    .optional(),
   inputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   durationMs: z.number().int().nonnegative().optional(),
   httpStatus: z.number().int().min(100).max(599).optional(),
 });
 
-function decodeCompletion(value: string) {
+export function decodeCompletion(value: string) {
   try {
     const result = pendingCompletion.safeParse(JSON.parse(value));
     return result.success ? result.data : undefined;
@@ -61,6 +66,7 @@ export async function sweepOrphanPendingSettlements(
   const result: OrphanSweeperResult = {
     cursor: '0',
     scanned: 0,
+    oldestPendingAgeMs: 0,
     retriedFailedJobs: 0,
     repairedAckFromPg: 0,
     enqueuedMissingJobs: 0,
@@ -84,6 +90,13 @@ export async function sweepOrphanPendingSettlements(
   for (let index = 0; index < entries.length; index += 2) {
     const attemptId = entries[index]!;
     result.scanned++;
+    const completion = decodeCompletion(entries[index + 1]!);
+    if (completion?.completedAtMs !== undefined) {
+      result.oldestPendingAgeMs = Math.max(
+        result.oldestPendingAgeMs,
+        Date.now() - completion.completedAtMs,
+      );
+    }
     const job = await queue.getJob(deterministicAttemptJobId(attemptId));
     const jobState = await job?.getState();
     if (job && jobState === 'failed') {
@@ -140,7 +153,6 @@ export async function sweepOrphanPendingSettlements(
       continue;
     }
 
-    const completion = decodeCompletion(entries[index + 1]!);
     if (!completion || row.status !== 'reserved') {
       result.skippedActiveOrNotFound++;
       continue;

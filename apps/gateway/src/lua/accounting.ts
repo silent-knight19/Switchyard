@@ -442,6 +442,10 @@ if current_state == 'CANCELLED' then
   return {'INVARIANT_VIOLATION', 'CANCELLED'}
 end
 
+local metadata = cjson.decode(metadata_json)
+metadata.completedAtMs = redis_now_ms()
+metadata_json = cjson.encode(metadata)
+
 local index = source_bucket(current_state)
 if not index then
   return {'INVARIANT_VIOLATION', current_state}
