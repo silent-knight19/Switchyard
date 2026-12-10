@@ -264,6 +264,9 @@ export async function startServer(
           fencing,
           concurrencyLimits: { global: 64, org: 16, provider: 64 },
           persistenceQueue,
+          ...(config.MOCK_FALLBACK_ENABLED && config.MOCK_PROVIDER_ENABLED
+            ? { mockFallbackEnabled: true }
+            : {}),
           ...(config.OPENAI_PROVIDER_ENABLED ? { provider: 'openai' } : {}),
         },
       );

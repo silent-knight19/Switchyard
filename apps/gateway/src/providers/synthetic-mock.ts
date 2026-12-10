@@ -135,6 +135,7 @@ export class SyntheticMockDispatcher implements SyntheticDispatcher, ProviderRep
       durationMs: this.durationMs,
       actualCostMicrodollars,
       errorCode,
+      retryableUpstream: outcome === 'pre_token_error' || outcome === 'pre_token_timeout',
     };
   }
 }

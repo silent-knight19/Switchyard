@@ -32,6 +32,11 @@ export const MOCK_DETERMINISTIC_MODEL: ModelPricingEntry = {
   supportsStreaming: true,
 };
 
+export const MOCK_FALLBACK_MODEL: ModelPricingEntry = {
+  ...MOCK_DETERMINISTIC_MODEL,
+  modelId: 'mock-deterministic-fallback-v1',
+};
+
 export const OPENAI_CHAT_MODEL: ModelPricingEntry = {
   provider: 'openai',
   modelId: 'gpt-5.4-mini-2026-03-17',
@@ -46,7 +51,11 @@ export const OPENAI_CHAT_MODEL: ModelPricingEntry = {
   supportsStreaming: true,
 };
 
-const PRICING_ENTRIES: readonly ModelPricingEntry[] = [MOCK_DETERMINISTIC_MODEL, OPENAI_CHAT_MODEL];
+const PRICING_ENTRIES: readonly ModelPricingEntry[] = [
+  MOCK_DETERMINISTIC_MODEL,
+  MOCK_FALLBACK_MODEL,
+  OPENAI_CHAT_MODEL,
+];
 
 const PRICING_INDEX = new Map<string, ModelPricingEntry>(
   PRICING_ENTRIES.map((entry) => [`${entry.provider}:${entry.modelId}`, entry]),

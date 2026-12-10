@@ -1,3 +1,4 @@
+import { ProviderCircuitBreaker, isRetryableAttempt } from '../providers/circuit-breaker.js';
 import { validateOpenAiChat } from '../providers/openai-chat.js';
 import crypto from 'node:crypto';
 import type pg from 'pg';
@@ -13,6 +14,7 @@ import {
   calculateTokenCostMicrodollars,
   getModelPricing,
   MOCK_DETERMINISTIC_MODEL,
+  MOCK_FALLBACK_MODEL,
 } from '@switchyard/shared';
 import type { VirtualKeyPolicy, VirtualKeyPrincipal } from '../auth/authorization.js';
 import {
@@ -72,6 +74,7 @@ export interface AdmissionProcess {
   readonly recovery?: GatewayRecovery;
   readonly persistenceQueue?: ReturnType<typeof createAttemptPersistenceQueue>;
   readonly provider?: 'openai';
+  readonly mockFallbackEnabled?: boolean;
   readonly concurrencyLimits: Required<Omit<ConcurrencyLimits, 'virtualKey'>>;
 }
 
@@ -243,6 +246,7 @@ export class AdmissionOrchestrator {
   private readonly pool: pg.Pool;
   private readonly redis: Redis;
   private readonly dispatcher: SyntheticDispatcher;
+  private readonly breaker: ProviderCircuitBreaker;
   private readonly concurrency: ConcurrencyLimiter;
   private readonly rateLimits: RedisTokenBucketLimiter;
 
@@ -255,6 +259,7 @@ export class AdmissionOrchestrator {
     this.pool = pool;
     this.redis = redis;
     this.dispatcher = dispatcher;
+    this.breaker = new ProviderCircuitBreaker(redis);
     this.concurrency = new ConcurrencyLimiter(redis);
     this.rateLimits = new RedisTokenBucketLimiter(redis);
   }
@@ -337,7 +342,7 @@ export class AdmissionOrchestrator {
     const { generation } = await verifyGlobalAdmissionState(this.redis, gatewayEpoch);
 
     const requestId = input.requestId ?? crypto.randomUUID();
-    const attemptId = crypto.randomUUID();
+    const primaryId = crypto.randomUUID();
     const inputTokens = validated.messages.reduce(
       (total, message) =>
         total + 4 + Buffer.byteLength(message.content) + Buffer.byteLength(message.name ?? ''),
@@ -361,6 +366,7 @@ export class AdmissionOrchestrator {
       );
       return BigInt(result.rows[0]!.budget);
     });
+    const primaryPermit = await this.breaker.acquire(orgId, provider);
     const lease = await this.concurrency.assertAcquire(
       { ...this.processState.concurrencyLimits, virtualKey: keyPolicy.concurrentStreamLimit },
       { orgId, virtualKeyId, provider },
@@ -372,7 +378,7 @@ export class AdmissionOrchestrator {
         refillPerMinute: keyPolicy.rpmLimit,
       });
       await this.rateLimits.assertTpmAllowed(virtualKeyId, tpm, inputTokens + outputTokens, {
-        attemptId,
+        attemptId: primaryId,
         refundableTokens: outputTokens,
       });
       // SW-2.6.1: Persist durable logical request row (sets immutable UTC billing_period)
@@ -411,226 +417,295 @@ export class AdmissionOrchestrator {
         globalGeneration: generation,
       };
 
-      // SW-2.6.2 step 3: Redis RESERVE
-      const reserveRes = await reserveBudget(this.redis, accountingCtx, {
-        attemptId,
-        estimatedCost: estimatedCostMicrodollars,
-        monthlyBudget: monthlyBudgetMicrodollars,
-        leaseTtlMs: input.leaseTtlMs,
-        hardDeadlineMs: deadlineMs,
-      });
-
-      if (reserveRes.status !== 'RESERVED') {
-        if (['RECOVERY_REQUIRED', 'INVALID_KEY_TYPE', 'FENCED'].includes(reserveRes.status)) {
-          this.processState.recovery?.requestRecovery();
-        }
-        await finalizeLogicalRequest(this.pool, {
-          requestId,
-          orgId,
-          status: 'failed',
-          attemptCount: 0,
-          httpStatus: reserveRes.status === 'REJECTED_BUDGET' ? 402 : 503,
-          errorCode:
-            reserveRes.status === 'REJECTED_BUDGET'
-              ? 'BUDGET_EXCEEDED'
-              : `RESERVE_${reserveRes.status}`,
-        });
-        throw new AdmissionRejectedError({
-          code:
-            reserveRes.status === 'REJECTED_BUDGET'
-              ? 'BUDGET_EXCEEDED'
-              : `RESERVE_${reserveRes.status}`,
-          message: `Redis budget reservation failed with status ${reserveRes.status}`,
-          httpStatus: reserveRes.status === 'REJECTED_BUDGET' ? 402 : 503,
-          requestId,
+      const dispatchAttempt = async (
+        attemptId: string,
+        attemptNumber: number,
+        model: string,
+        estimate: bigint,
+        permit: typeof primaryPermit,
+      ) => {
+        const payload = { ...prepared.request, model };
+        // SW-2.6.2 step 3: Redis RESERVE
+        const reserveRes = await reserveBudget(this.redis, accountingCtx, {
           attemptId,
+          estimatedCost: estimate,
+          monthlyBudget: monthlyBudgetMicrodollars,
+          leaseTtlMs: input.leaseTtlMs,
+          hardDeadlineMs: deadlineMs,
         });
-      }
 
-      // SW-2.6.2 step 4: PG attempt-admission transaction
-      try {
-        await withTenant(this.pool, orgId, async (client) => {
-          await verifyAdmissionFencing(client, {
-            expectedEpoch: gatewayEpoch,
+        if (reserveRes.status !== 'RESERVED') {
+          if (['RECOVERY_REQUIRED', 'INVALID_KEY_TYPE', 'FENCED'].includes(reserveRes.status)) {
+            this.processState.recovery?.requestRecovery();
+          }
+          await finalizeLogicalRequest(this.pool, {
+            requestId,
             orgId,
-            virtualKeyId,
+            status: 'failed',
+            attemptCount: attemptNumber - 1,
+            ...(attemptNumber === 2
+              ? { finalProvider: provider, finalModel: validated.model }
+              : {}),
+            httpStatus: reserveRes.status === 'REJECTED_BUDGET' ? 402 : 503,
+            errorCode:
+              reserveRes.status === 'REJECTED_BUDGET'
+                ? 'BUDGET_EXCEEDED'
+                : `RESERVE_${reserveRes.status}`,
           });
+          throw new AdmissionRejectedError({
+            code:
+              reserveRes.status === 'REJECTED_BUDGET'
+                ? 'BUDGET_EXCEEDED'
+                : `RESERVE_${reserveRes.status}`,
+            message: `Redis budget reservation failed with status ${reserveRes.status}`,
+            httpStatus: reserveRes.status === 'REJECTED_BUDGET' ? 402 : 503,
+            requestId,
+            attemptId,
+          });
+        }
 
-          await client.query(
-            `INSERT INTO public.provider_attempts (
-             attempt_id,
-             request_id,
-             org_id,
-             virtual_key_id,
-             attempt_number,
-             gateway_instance_id,
-             gateway_epoch,
-             billing_period,
-             provider,
-             model,
-             status,
-             cost_status,
-             estimated_cost_microdollars,
-             hard_deadline_at
-           ) VALUES (
-             $1, $2, $3, $4, 1, $5, $6, $7, $8, $9, 'reserved', 'estimated', $10, $11
-           )`,
-            [
-              attemptId,
-              requestId,
+        // SW-2.6.2 step 4: PG attempt-admission transaction
+        try {
+          await withTenant(this.pool, orgId, async (client) => {
+            await verifyAdmissionFencing(client, {
+              expectedEpoch: gatewayEpoch,
               orgId,
               virtualKeyId,
-              gatewayInstanceId,
-              gatewayEpoch.toString(10),
+            });
+
+            await client.query(
+              `INSERT INTO public.provider_attempts (
+               attempt_id,
+               request_id,
+               org_id,
+               virtual_key_id,
+               attempt_number,
+               gateway_instance_id,
+               gateway_epoch,
+               billing_period,
+               provider,
+               model,
+               status,
+               cost_status,
+               estimated_cost_microdollars,
+               hard_deadline_at
+             ) VALUES (
+               $1, $2, $3, $4, $12, $5, $6, $7, $8, $9, 'reserved', 'estimated', $10, $11
+             )`,
+              [
+                attemptId,
+                requestId,
+                orgId,
+                virtualKeyId,
+                gatewayInstanceId,
+                gatewayEpoch.toString(10),
+                logicalRequest.billingPeriod,
+                provider,
+                model,
+                estimate.toString(10),
+                hardDeadlineAt,
+                attemptNumber,
+              ],
+            );
+          });
+        } catch (err) {
+          if (isAmbiguousCommitError(err)) {
+            // Ambiguous commit: preserve Redis hold and do NOT dispatch.
+            throw new AmbiguousAdmissionCommitError(
+              requestId,
+              attemptId,
               logicalRequest.billingPeriod,
-              provider,
-              validated.model,
-              estimatedCostMicrodollars.toString(10),
-              hardDeadlineAt,
-            ],
-          );
-        });
-      } catch (err) {
-        if (isAmbiguousCommitError(err)) {
-          // Ambiguous commit: preserve Redis hold and do NOT dispatch.
-          throw new AmbiguousAdmissionCommitError(
+              err,
+            );
+          }
+
+          // Conclusive PG rollback: narrow cancel in Redis and finalize logical request.
+          await cancelReservation(this.redis, accountingCtx, {
+            attemptId,
+            proof: {
+              mode: 'ROLLBACK',
+              pgAdmissionRolledBack: true,
+            },
+          });
+
+          const { code, httpStatus } = classifyPgAdmissionError(err);
+          await finalizeLogicalRequest(this.pool, {
+            requestId,
+            orgId,
+            status: 'failed',
+            attemptCount: attemptNumber - 1,
+            ...(attemptNumber === 2
+              ? { finalProvider: provider, finalModel: validated.model }
+              : {}),
+            httpStatus,
+            errorCode: code,
+          });
+
+          throw new AdmissionRejectedError({
+            code,
+            message: 'PostgreSQL attempt admission failed',
+            httpStatus,
             requestId,
             attemptId,
-            logicalRequest.billingPeriod,
-            err,
-          );
+          });
         }
 
-        // Conclusive PG rollback: narrow cancel in Redis and finalize logical request.
-        await cancelReservation(this.redis, accountingCtx, {
+        const finalizer = new GatewayAttemptFinalizer(
+          this.pool,
+          this.redis,
+          { orgGeneration, globalGeneration: generation },
+          this.processState.persistenceQueue,
+          this.processState.recovery,
+        );
+        const ownership: AttemptFinalizationOwnership = {
           attemptId,
-          proof: {
-            mode: 'ROLLBACK',
-            pgAdmissionRolledBack: true,
-          },
-        });
-
-        const { code, httpStatus } = classifyPgAdmissionError(err);
-        await finalizeLogicalRequest(this.pool, {
-          requestId,
           orgId,
-          status: 'failed',
-          attemptCount: 0,
-          httpStatus,
-          errorCode: code,
-        });
+          owner: 'gateway_runtime',
+          gatewayInstanceId,
+          gatewayEpoch,
+        };
 
-        throw new AdmissionRejectedError({
-          code,
-          message: 'PostgreSQL attempt admission failed',
-          httpStatus,
-          requestId,
-          attemptId,
-        });
-      }
+        let capture: PayloadCapture | undefined;
+        // SW-2.6.2 step 5: Final dispatch eligibility / deadline checks
+        let attemptResult: NormalizedAttemptResult;
+        const controller = new AbortController();
+        const unregister = fencing.registerActiveStream(controller);
+        const signal = AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(Math.max(0, deadlineMs - Date.now())),
+          ...(input.signal ? [input.signal] : []),
+        ]);
+        try {
+          await withTenant(this.pool, orgId, async (client) => {
+            const epoch = await client.query<{ gateway_epoch: string }>(
+              'SELECT gateway_epoch::text FROM public.gateway_control WHERE id = 1',
+            );
+            if (epoch.rows[0]?.gateway_epoch !== gatewayEpoch.toString()) {
+              throw new Error('Gateway epoch changed');
+            }
+          });
+          const state = await verifyGlobalAdmissionState(this.redis, gatewayEpoch);
+          if (state.generation !== accountingCtx.globalGeneration)
+            throw new Error('Redis generation changed');
+          const eligible = await renewLease(this.redis, accountingCtx, {
+            attemptId,
+            leaseTtlMs: input.leaseTtlMs,
+          });
+          if (eligible.status !== 'RENEWED') throw new Error('Attempt is no longer eligible');
+          assertPreDispatchEligible({ fencing, hardDeadlineAt });
+          signal.throwIfAborted();
+          try {
+            if (keyPolicy.storePayloads) capture = new PayloadCapture(payload);
+            attemptResult = await dispatcher.dispatch({
+              requestId,
+              attemptId,
+              orgId,
+              provider,
+              model,
+              hardDeadlineAt,
+              payload,
+              ...(capture ? { captureResponseText: (text: string) => capture?.append(text) } : {}),
+              signal,
+            });
+          } catch {
+            attemptResult = {
+              outcome: 'interrupted',
+              httpStatus: null,
+              tokensIn: null,
+              tokensOut: null,
+              durationMs: 0,
+              actualCostMicrodollars: null,
+              errorCode: 'SYNTHETIC_DISPATCH_INTERRUPTED',
+            };
+          }
+        } catch (error) {
+          if (error instanceof RedisGateError) this.processState.recovery?.requestRecovery();
+          const abortName = signal.reason instanceof Error ? signal.reason.name : undefined;
+          const timedOut = abortName === 'TimeoutError';
+          const disconnected = input.signal?.aborted && abortName === 'AbortError';
+          attemptResult = {
+            outcome: timedOut
+              ? 'pre_token_timeout'
+              : disconnected
+                ? 'client_aborted'
+                : signal.aborted
+                  ? 'interrupted'
+                  : 'pre_token_error',
+            httpStatus: timedOut ? 504 : disconnected ? 499 : 503,
+            tokensIn: 0,
+            tokensOut: 0,
+            durationMs: 0,
+            actualCostMicrodollars: 0n,
+            errorCode: 'PRE_DISPATCH_GUARD',
+          };
+        } finally {
+          unregister();
+        }
+        if (isRetryableAttempt(attemptResult)) controller.abort();
+        // Preserve completion until the ledger worker settles it.
+        await finalizer.finalizeAttempt(ownership, attemptResult);
+        await permit(attemptResult).catch(() => {});
 
-      const finalizer = new GatewayAttemptFinalizer(
-        this.pool,
-        this.redis,
-        { orgGeneration, globalGeneration: generation },
-        this.processState.persistenceQueue,
-        this.processState.recovery,
-      );
-      const ownership: AttemptFinalizationOwnership = {
-        attemptId,
-        orgId,
-        owner: 'gateway_runtime',
-        gatewayInstanceId,
-        gatewayEpoch,
+        if (attemptResult.actualCostMicrodollars !== null && attemptResult.tokensOut !== null) {
+          await this.rateLimits.refundTpm(
+            virtualKeyId,
+            attemptId,
+            Math.max(0, outputTokens - attemptResult.tokensOut),
+            tpm,
+          );
+        }
+        return { attemptId, attemptNumber, model, attemptResult, capture };
       };
 
-      let capture: PayloadCapture | undefined;
-      // SW-2.6.2 step 5: Final dispatch eligibility / deadline checks
-      let attemptResult: NormalizedAttemptResult;
-      const controller = new AbortController();
-      const unregister = fencing.registerActiveStream(controller);
-      const signal = AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout(Math.max(0, deadlineMs - Date.now())),
-        ...(input.signal ? [input.signal] : []),
-      ]);
-      try {
-        await withTenant(this.pool, orgId, async (client) => {
-          const epoch = await client.query<{ gateway_epoch: string }>(
-            'SELECT gateway_epoch::text FROM public.gateway_control WHERE id = 1',
-          );
-          if (epoch.rows[0]?.gateway_epoch !== gatewayEpoch.toString()) {
-            throw new Error('Gateway epoch changed');
-          }
-        });
-        const state = await verifyGlobalAdmissionState(this.redis, gatewayEpoch);
-        if (state.generation !== accountingCtx.globalGeneration)
-          throw new Error('Redis generation changed');
-        const eligible = await renewLease(this.redis, accountingCtx, {
-          attemptId,
-          leaseTtlMs: input.leaseTtlMs,
-        });
-        if (eligible.status !== 'RENEWED') throw new Error('Attempt is no longer eligible');
-        assertPreDispatchEligible({ fencing, hardDeadlineAt });
-        signal.throwIfAborted();
+      let last = await dispatchAttempt(
+        primaryId,
+        1,
+        validated.model,
+        estimatedCostMicrodollars,
+        primaryPermit,
+      );
+      if (
+        provider === MOCK_PROVIDER &&
+        this.processState.mockFallbackEnabled &&
+        validated.model === MOCK_DETERMINISTIC_MODEL.modelId &&
+        keyPolicy.allowedModels.includes(MOCK_FALLBACK_MODEL.modelId) &&
+        outputTokens <= MOCK_FALLBACK_MODEL.maxOutputTokens &&
+        (!validated.stream || MOCK_FALLBACK_MODEL.supportsStreaming) &&
+        isRetryableAttempt(last.attemptResult) &&
+        !input.signal?.aborted &&
+        Date.now() < deadlineMs
+      ) {
+        const fallbackId = crypto.randomUUID();
+        let permit: typeof primaryPermit | undefined;
         try {
-          if (keyPolicy.storePayloads) capture = new PayloadCapture(prepared.request);
-          attemptResult = await dispatcher.dispatch({
-            requestId,
-            attemptId,
-            orgId,
-            provider,
-            model: validated.model,
-            hardDeadlineAt,
-            payload: prepared.request,
-            ...(capture ? { captureResponseText: (text: string) => capture?.append(text) } : {}),
-            signal,
+          permit = await this.breaker.acquire(orgId, provider);
+          await this.rateLimits.assertTpmAllowed(virtualKeyId, tpm, inputTokens + outputTokens, {
+            attemptId: fallbackId,
+            refundableTokens: outputTokens,
           });
         } catch {
-          attemptResult = {
-            outcome: 'interrupted',
-            httpStatus: null,
-            tokensIn: null,
-            tokensOut: null,
-            durationMs: 0,
-            actualCostMicrodollars: null,
-            errorCode: 'SYNTHETIC_DISPATCH_INTERRUPTED',
-          };
+          permit = undefined;
         }
-      } catch (error) {
-        if (error instanceof RedisGateError) this.processState.recovery?.requestRecovery();
-        const abortName = signal.reason instanceof Error ? signal.reason.name : undefined;
-        const timedOut = abortName === 'TimeoutError';
-        const disconnected = input.signal?.aborted && abortName === 'AbortError';
-        attemptResult = {
-          outcome: timedOut
-            ? 'pre_token_timeout'
-            : disconnected
-              ? 'client_aborted'
-              : signal.aborted
-                ? 'interrupted'
-                : 'pre_token_error',
-          httpStatus: timedOut ? 504 : disconnected ? 499 : 503,
-          tokensIn: 0,
-          tokensOut: 0,
-          durationMs: 0,
-          actualCostMicrodollars: 0n,
-          errorCode: 'PRE_DISPATCH_GUARD',
-        };
-      } finally {
-        unregister();
+        if (permit) {
+          const fallbackEstimate =
+            calculateTokenCostMicrodollars(
+              BigInt(inputTokens),
+              MOCK_FALLBACK_MODEL.inputMicrodollarsPerMillion,
+            ) +
+            calculateTokenCostMicrodollars(
+              BigInt(outputTokens),
+              MOCK_FALLBACK_MODEL.outputMicrodollarsPerMillion,
+            );
+          last = await dispatchAttempt(
+            fallbackId,
+            2,
+            MOCK_FALLBACK_MODEL.modelId,
+            fallbackEstimate,
+            permit,
+          );
+        }
       }
-      // Preserve completion until the ledger worker settles it.
-      await finalizer.finalizeAttempt(ownership, attemptResult);
-
-      if (attemptResult.actualCostMicrodollars !== null && attemptResult.tokensOut !== null) {
-        await this.rateLimits.refundTpm(
-          virtualKeyId,
-          attemptId,
-          Math.max(0, outputTokens - attemptResult.tokensOut),
-          tpm,
-        );
-      }
+      const { attemptId, attemptNumber, model, attemptResult, capture } = last;
 
       // SW-2.6.4: Finalize logical request
       const finalized = await finalizeLogicalRequest(this.pool, {
@@ -638,8 +713,8 @@ export class AdmissionOrchestrator {
         orgId,
         status: mapAttemptOutcomeToLogicalStatus(attemptResult.outcome),
         finalProvider: provider,
-        finalModel: validated.model,
-        attemptCount: 1,
+        finalModel: model,
+        attemptCount: attemptNumber,
         httpStatus: attemptResult.httpStatus,
         totalLatencyMs: attemptResult.durationMs,
         errorCode: attemptResult.errorCode,
