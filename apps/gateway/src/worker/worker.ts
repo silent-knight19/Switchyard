@@ -3,6 +3,7 @@ import path from 'node:path';
 import pg from 'pg';
 import { Redis } from 'ioredis';
 import { parseWorkerConfig, type WorkerConfig } from './config.js';
+import { startLedgerRuntime } from './ledger-runtime.js';
 import { getWorkerLogger } from '../logging/index.js';
 
 export interface DependencyStatus {
@@ -419,6 +420,7 @@ export async function createWorker(
         user: config.POSTGRES_USER,
         password: config.POSTGRES_PASSWORD,
         connectionTimeoutMillis: config.WORKER_PROBE_TIMEOUT_MS,
+        statement_timeout: config.WORKER_PROBE_TIMEOUT_MS,
         max: 5,
         min: 1,
       });
@@ -790,6 +792,20 @@ export async function startWorker(
 ): Promise<WorkerContext> {
   const context = await createWorker(envOverride, dependencies);
   const logger = getWorkerLogger();
+  const stopRuntime = context.stop;
+  try {
+    const stopLedger = await startLedgerRuntime(context);
+    context.stop = async () => {
+      try {
+        await stopLedger();
+      } finally {
+        await stopRuntime();
+      }
+    };
+  } catch (error) {
+    await stopRuntime();
+    throw error;
+  }
 
   logger.info(
     { pid: process.pid, healthFile: context.config.WORKER_HEALTH_FILE },

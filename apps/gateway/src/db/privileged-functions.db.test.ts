@@ -1556,7 +1556,7 @@ describe('SW-1.4.3 & SW-1.4.4 Privileged Functions Integration Suite (real Postg
 
           // Re-running migrations applies remaining migrations cleanly!
           const appliedRemaining = await runMigrations(migratorPool);
-          expect(appliedRemaining).toEqual(['0010', '0011', '0012']);
+          expect(appliedRemaining).toEqual(['0010', '0011', '0012', '0013']);
 
           // Re-running migrations again is a no-op
           const rerun = await runMigrations(migratorPool);

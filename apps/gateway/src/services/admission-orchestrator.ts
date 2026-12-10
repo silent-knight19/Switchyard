@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
 import {
+  enqueueAttemptPersistence,
+  type createAttemptPersistenceQueue,
+} from '../worker/persistence-worker.js';
+import {
   calculateTokenCostMicrodollars,
   getModelPricing,
   MOCK_DETERMINISTIC_MODEL,
@@ -60,6 +64,7 @@ export interface AdmissionProcess {
     HeartbeatFencingManager,
     'isFenced' | 'getFencedReason' | 'registerActiveStream'
   >;
+  readonly persistenceQueue?: ReturnType<typeof createAttemptPersistenceQueue>;
   readonly concurrencyLimits: Required<Omit<ConcurrencyLimits, 'virtualKey'>>;
 }
 
@@ -131,6 +136,7 @@ export class GatewayAttemptFinalizer implements AttemptFinalizer {
     pool: pg.Pool,
     redis: Redis,
     accountingContext: Pick<AccountingContext, 'orgGeneration' | 'globalGeneration'>,
+    private readonly persistenceQueue?: ReturnType<typeof createAttemptPersistenceQueue>,
   ) {
     this.pool = pool;
     this.redis = redis;
@@ -144,11 +150,12 @@ export class GatewayAttemptFinalizer implements AttemptFinalizer {
     const attempt = await withTenant(this.pool, ownership.orgId, async (client) => {
       const { rows } = await client.query<{
         billing_period: string;
+        request_id: string;
         provider: string;
         model: string;
         estimated_cost_microdollars: string;
       }>(
-        `SELECT billing_period, provider, model, estimated_cost_microdollars::text
+        `SELECT billing_period, request_id, provider, model, estimated_cost_microdollars::text
            FROM public.provider_attempts
           WHERE attempt_id = $1 AND org_id = $2 AND gateway_instance_id = $3 AND gateway_epoch = $4
             AND status = 'reserved'`,
@@ -194,6 +201,22 @@ export class GatewayAttemptFinalizer implements AttemptFinalizer {
         message: 'Attempt completion could not be confirmed',
         httpStatus: 503,
         attemptId: ownership.attemptId,
+      });
+    }
+    if (completed.status === 'PENDING_SETTLE' && this.persistenceQueue) {
+      // If enqueue fails, the pending Redis completion remains available to maintenance.
+      await enqueueAttemptPersistence(this.persistenceQueue, {
+        attemptId: ownership.attemptId,
+        requestId: attempt.request_id,
+        orgId: ownership.orgId,
+        billingPeriod: attempt.billing_period,
+        outcome: result.outcome,
+        tokensIn: result.tokensIn,
+        tokensOut: result.tokensOut,
+        durationMs: result.durationMs,
+        httpStatus: result.httpStatus,
+        actualCostMicrodollars: actualCost?.toString() ?? null,
+        costStatus: actualCost === null ? 'estimated' : 'confirmed',
       });
     }
   }
@@ -463,10 +486,12 @@ export class AdmissionOrchestrator {
         });
       }
 
-      const finalizer = new GatewayAttemptFinalizer(this.pool, this.redis, {
-        orgGeneration,
-        globalGeneration: generation,
-      });
+      const finalizer = new GatewayAttemptFinalizer(
+        this.pool,
+        this.redis,
+        { orgGeneration, globalGeneration: generation },
+        this.processState.persistenceQueue,
+      );
       const ownership: AttemptFinalizationOwnership = {
         attemptId,
         orgId,

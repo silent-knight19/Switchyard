@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { AdmissionOrchestrator } from './services/admission-orchestrator.js';
+import { SyntheticMockDispatcher } from './providers/synthetic-mock.js';
+import { createAttemptPersistenceQueue } from './worker/persistence-worker.js';
 import { loadConfig, type GatewayConfig } from './config/index.js';
 import { createLogger } from './logging/index.js';
 import { createPostgresClient, type PostgresClient } from './infrastructure/postgres.js';
@@ -41,6 +45,7 @@ type StartupSession = Pick<GatewaySingletonSession, 'epoch' | 'verifyLock' | 're
 export interface RunningGatewayServerContext extends GatewayServerContext {
   gatewayEpoch: bigint;
   redisGeneration: string;
+  syntheticAdmission?: AdmissionOrchestrator;
   fencing: HeartbeatFencingManager;
 }
 
@@ -178,6 +183,7 @@ export async function startServer(
 
   let session: StartupSession;
   let redisGeneration: string;
+  let syntheticAdmission: AdmissionOrchestrator | undefined;
   let fencing: HeartbeatFencingManager;
   try {
     if (config.NODE_ENV === 'production' && config.GATEWAY_STARTUP_PASSWORD === undefined) {
@@ -217,6 +223,32 @@ export async function startServer(
     if (lifecycle.isFenced()) {
       throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
     }
+    if (config.MOCK_PROVIDER_ENABLED) {
+      const persistenceQueue = createAttemptPersistenceQueue({
+        host: config.REDIS_HOST,
+        port: config.REDIS_PORT,
+        username: config.REDIS_USER,
+        password: config.REDIS_PASSWORD,
+        ...(config.REDIS_TLS ? { tls: {} } : {}),
+        connectTimeout: 2000,
+        commandTimeout: 2000,
+        maxRetriesPerRequest: 1,
+      });
+      persistenceQueue.on('error', () => app.log.warn('Attempt persistence queue unavailable'));
+      app.addHook('onClose', () => persistenceQueue.close());
+      syntheticAdmission = new AdmissionOrchestrator(
+        context.postgres.pool,
+        context.redis.redis,
+        new SyntheticMockDispatcher(),
+        {
+          gatewayInstanceId: randomUUID(),
+          gatewayEpoch: session.epoch,
+          fencing,
+          concurrencyLimits: { global: 64, org: 16, provider: 64 },
+          persistenceQueue,
+        },
+      );
+    }
     await app.listen({ port: config.PORT, host: config.HOST });
     lifecycle.setReady();
     app.log.info({ port: config.PORT, host: config.HOST }, 'Gateway server is listening and ready');
@@ -242,5 +274,11 @@ export async function startServer(
   process.once('SIGTERM', () => handleSignal('SIGTERM'));
   process.once('SIGINT', () => handleSignal('SIGINT'));
 
-  return { ...context, gatewayEpoch: session.epoch, redisGeneration, fencing };
+  return {
+    ...context,
+    gatewayEpoch: session.epoch,
+    redisGeneration,
+    fencing,
+    ...(syntheticAdmission ? { syntheticAdmission } : {}),
+  };
 }
