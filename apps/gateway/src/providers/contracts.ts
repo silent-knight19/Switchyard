@@ -1,3 +1,11 @@
+import type { NormalizedProviderReply, ProviderStreamEvent } from '@switchyard/shared';
+
+/** Shared reply contract for adapters that can produce both streaming and JSON responses. */
+export interface ProviderReplyAdapter {
+  stream(request: ProviderDispatchRequest): AsyncIterable<ProviderStreamEvent>;
+  reply(request: ProviderDispatchRequest): Promise<NormalizedProviderReply>;
+}
+
 /**
  * Normalized outcome of a single upstream provider attempt (Architecture v1.2 §11.8).
  */

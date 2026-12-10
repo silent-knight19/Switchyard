@@ -1,7 +1,13 @@
 import type {
+  NormalizedProviderReply,
+  ProviderReplyError,
+  ProviderStreamEvent,
+} from '@switchyard/shared';
+import type {
   AttemptOutcome,
   NormalizedAttemptResult,
   ProviderDispatchRequest,
+  ProviderReplyAdapter,
   SyntheticDispatcher,
 } from './contracts.js';
 
@@ -22,7 +28,7 @@ export interface SyntheticMockOptions {
  * Deterministic, private synthetic provider dispatcher for Subphase 2.6.
  * Performs no external network calls.
  */
-export class SyntheticMockDispatcher implements SyntheticDispatcher {
+export class SyntheticMockDispatcher implements SyntheticDispatcher, ProviderReplyAdapter {
   private readonly defaultScenario: SyntheticScenario;
   private readonly tokensIn: number;
   private readonly tokensOut: number;
@@ -41,6 +47,30 @@ export class SyntheticMockDispatcher implements SyntheticDispatcher {
     this.delayMs = options.delayMs ?? 0;
     this.scenarioByRequestId = options.scenarioByRequestId;
     this.scenarioByAttemptId = options.scenarioByAttemptId;
+  }
+
+  async *stream(request: ProviderDispatchRequest): AsyncIterable<ProviderStreamEvent> {
+    const reply = await this.reply(request);
+    if (reply.kind === 'error') {
+      yield reply;
+      return;
+    }
+    yield { kind: 'content', text: reply.text };
+    if (reply.usage) yield { kind: 'usage', usage: reply.usage };
+  }
+
+  async reply(request: ProviderDispatchRequest): Promise<NormalizedProviderReply> {
+    const result = await this.dispatch(request);
+    if (result.outcome !== 'completed') {
+      return { kind: 'error', code: replyErrors[result.outcome] };
+    }
+    return {
+      kind: 'completed',
+      text: 'Synthetic completion',
+      ...(result.tokensIn !== null && result.tokensOut !== null
+        ? { usage: { inputTokens: result.tokensIn, outputTokens: result.tokensOut } }
+        : {}),
+    };
   }
 
   async dispatch(request: ProviderDispatchRequest): Promise<NormalizedAttemptResult> {
@@ -135,3 +165,11 @@ function waitWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
+
+const replyErrors: Record<Exclude<AttemptOutcome, 'completed'>, ProviderReplyError> = {
+  client_aborted: 'CLIENT_ABORTED',
+  pre_token_timeout: 'UPSTREAM_TIMEOUT',
+  pre_token_error: 'UPSTREAM_ERROR',
+  mid_stream_error: 'UPSTREAM_ERROR',
+  interrupted: 'INTERRUPTED',
+};
