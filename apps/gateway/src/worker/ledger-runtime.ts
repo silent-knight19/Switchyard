@@ -16,7 +16,7 @@ import type { WorkerContext } from './worker.js';
 export async function startLedgerRuntime({
   config,
   pgPool,
-}: WorkerContext): Promise<() => Promise<void>> {
+}: Pick<WorkerContext, 'config' | 'pgPool'>): Promise<() => Promise<void>> {
   const logger = getWorkerLogger();
   const connection = {
     host: config.REDIS_HOST,
@@ -78,16 +78,18 @@ export async function startLedgerRuntime({
 
   async function close(force: boolean, maintenance?: Promise<void>) {
     abort.abort();
-    await maintenance;
-    try {
-      await worker.close(force);
-    } finally {
-      try {
-        await queue.close();
-      } finally {
-        redis.disconnect();
-      }
-    }
+    const drained = await Promise.race([
+      Promise.allSettled([maintenance, worker.close(force)]).then(() => true),
+      delay(2000, false, { ref: false }),
+    ]);
+    redis.disconnect();
+
+    // Redis can be paused with a blocking read or an unacknowledged QUIT.
+    // Disconnect owned clients after allowing in-flight work a bounded drain.
+    await Promise.race([
+      Promise.allSettled([queue.disconnect(), ...(drained ? [] : [worker.disconnect()])]),
+      delay(500, undefined, { ref: false }),
+    ]);
   }
 
   try {

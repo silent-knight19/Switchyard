@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { startLedgerRuntime } from './ledger-runtime.js';
+import { parseWorkerConfig } from './config.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Queue, QueueEvents } from 'bullmq';
@@ -486,6 +489,26 @@ describe('SW-2.7.1–SW-2.7.5: Persistence worker, adjustments, timeout recovery
       await job?.remove();
     } finally {
       await queue.close();
+    }
+  });
+
+  it('bounds queue shutdown when the Redis service stops answering', async () => {
+    const config = parseWorkerConfig({
+      NODE_ENV: 'test',
+      POSTGRES_PASSWORD: 'isolated-test-fixture',
+      REDIS_HOST: redisConnection.host,
+      REDIS_PORT: String(redisConnection.port),
+      REDIS_USER: redisConnection.username,
+      REDIS_PASSWORD: redisConnection.password,
+    });
+    const stop = await startLedgerRuntime({ config, pgPool: workerPool });
+    execFileSync('docker', ['pause', redisCluster.containerName]);
+    try {
+      const started = performance.now();
+      await stop();
+      expect(performance.now() - started).toBeLessThan(3500);
+    } finally {
+      execFileSync('docker', ['unpause', redisCluster.containerName]);
     }
   });
 });
