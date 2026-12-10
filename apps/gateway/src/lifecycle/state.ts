@@ -2,6 +2,16 @@ export type LifecycleState = 'starting' | 'ready' | 'draining' | 'stopped';
 
 export class LifecycleCoordinator {
   private state: LifecycleState = 'starting';
+  private fenced = false;
+
+  public fence(): void {
+    this.fenced = true;
+    this.setDraining();
+  }
+
+  public isFenced(): boolean {
+    return this.fenced;
+  }
 
   public getState(): LifecycleState {
     return this.state;

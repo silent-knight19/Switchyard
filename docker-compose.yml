@@ -105,6 +105,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-switchyard}
       POSTGRES_USER: ${GATEWAY_POSTGRES_USER:-gateway_app}
       POSTGRES_PASSWORD: ${GATEWAY_POSTGRES_PASSWORD:-switchyard_app_password}
+      GATEWAY_STARTUP_PASSWORD: ${GATEWAY_STARTUP_PASSWORD:-switchyard_startup_password}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_USER: ${REDIS_APP_USER:-switchyard_app}

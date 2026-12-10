@@ -40,6 +40,12 @@ export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
     disableRequestLogging: true,
   });
 
+  app.addHook('onRequest', async (_request, reply) => {
+    if (lifecycle.isFenced()) {
+      return reply.code(503).send({ error: 'Gateway unavailable' });
+    }
+  });
+
   // Construct application-scoped session service reusing Postgres pool
   const sessionService = new SessionService({
     pool: postgres.pool,

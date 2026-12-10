@@ -18,6 +18,7 @@ const FORBIDDEN_SECURITY_FLAGS = [
 
 const SENSITIVE_FIELD_NAMES = new Set([
   'POSTGRES_PASSWORD',
+  'GATEWAY_STARTUP_PASSWORD',
   'REDIS_PASSWORD',
   'SESSION_SECRET',
   'COOKIE_SECRET',
@@ -64,6 +65,8 @@ export const rawEnvSchema = z
     POSTGRES_DB: z.string().min(1).default('switchyard'),
     POSTGRES_USER: z.string().min(1).default('gateway_app'),
     POSTGRES_PASSWORD: z.string().min(1).default('switchyard_app_password'),
+
+    GATEWAY_STARTUP_PASSWORD: z.string().min(1).optional(),
 
     // Redis
     REDIS_HOST: z.string().min(1).default('127.0.0.1'),
@@ -206,6 +209,18 @@ export const rawEnvSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['POSTGRES_PASSWORD'],
+          message: 'Default development credentials are prohibited in production profile',
+        });
+      }
+      if (
+        data.GATEWAY_STARTUP_PASSWORD !== undefined &&
+        [...insecureDevPasswords, 'switchyard_startup_password'].includes(
+          data.GATEWAY_STARTUP_PASSWORD,
+        )
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['GATEWAY_STARTUP_PASSWORD'],
           message: 'Default development credentials are prohibited in production profile',
         });
       }
