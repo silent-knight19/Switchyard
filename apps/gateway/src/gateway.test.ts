@@ -57,6 +57,8 @@ function createMockRedis(overrides?: Partial<RedisClient>): RedisClient {
   return {
     redis: {
       status: 'ready',
+      info: async () => 'run_id:fixture-run-id\r\n',
+      mset: async () => 'OK',
     } as unknown as RedisClient['redis'],
     checkReadiness: async () => ({ ok: true, policy: 'noeviction' }),
     verifyAclRestrictions: async () => ({ ok: true }),
@@ -417,6 +419,7 @@ describe('SW-1.2.4 Gateway Boot, Health, and Shutdown Lifecycle', () => {
       { postgres: createMockPostgres(), redis: createMockRedis(), acquireSingleton },
     );
     expect(ctx1.gatewayEpoch).toBe(42n);
+    expect(ctx1.redisGeneration).toBe('fixture-run-id|42');
     expect(ctx1.fencing.isFenced()).toBe(false);
 
     // Attempting to start a second server on the same port triggers EADDRINUSE

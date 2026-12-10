@@ -28,6 +28,7 @@ export function createRedisClient(config: GatewayConfig, existingRedis?: Redis):
       tls: config.REDIS_TLS === true ? {} : undefined,
       lazyConnect: true,
       connectTimeout: 2000,
+      commandTimeout: 2000,
       maxRetriesPerRequest: 1,
       retryStrategy: (times) => {
         if (times > 2) return null;

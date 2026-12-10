@@ -10,6 +10,7 @@ import {
   type SingletonStartupConfig,
 } from './lifecycle/singleton-epoch.js';
 import { HeartbeatFencingManager, type HeartbeatClient } from './lifecycle/heartbeat-fencing.js';
+import { beginGlobalRecovery } from './redis/safety.js';
 import { buildApp, type AppInstance } from './app.js';
 
 export class StartupError extends Error {
@@ -39,6 +40,7 @@ type StartupSession = Pick<GatewaySingletonSession, 'epoch' | 'verifyLock' | 're
 
 export interface RunningGatewayServerContext extends GatewayServerContext {
   gatewayEpoch: bigint;
+  redisGeneration: string;
   fencing: HeartbeatFencingManager;
 }
 
@@ -175,6 +177,7 @@ export async function startServer(
   const { app, config, lifecycle, shutdownManager } = context;
 
   let session: StartupSession;
+  let redisGeneration: string;
   let fencing: HeartbeatFencingManager;
   try {
     if (config.NODE_ENV === 'production' && config.GATEWAY_STARTUP_PASSWORD === undefined) {
@@ -210,6 +213,10 @@ export async function startServer(
     if (!(await heartbeat.runHeartbeatTick())) {
       throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
     }
+    redisGeneration = await beginGlobalRecovery(context.redis.redis, session.epoch);
+    if (lifecycle.isFenced()) {
+      throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
+    }
     await app.listen({ port: config.PORT, host: config.HOST });
     lifecycle.setReady();
     app.log.info({ port: config.PORT, host: config.HOST }, 'Gateway server is listening and ready');
@@ -235,5 +242,5 @@ export async function startServer(
   process.once('SIGTERM', () => handleSignal('SIGTERM'));
   process.once('SIGINT', () => handleSignal('SIGINT'));
 
-  return { ...context, gatewayEpoch: session.epoch, fencing };
+  return { ...context, gatewayEpoch: session.epoch, redisGeneration, fencing };
 }
