@@ -5,6 +5,9 @@ import { AppShell, type NavSection } from './AppShell';
 import { AuthProvider, useAuth } from './AuthProvider';
 import { DashboardOverview } from './DashboardOverview';
 import { LoginForm } from './LoginForm';
+import { OrgSettingsPanel } from './OrgSettingsPanel';
+import { ProviderKeysPanel } from './ProviderKeysPanel';
+import { VirtualKeysPanel } from './VirtualKeysPanel';
 
 function ControlPlaneContent() {
   const { status, principal, errorMessage, logout, retryBootstrap } = useAuth();
@@ -57,18 +60,18 @@ function ControlPlaneContent() {
     >
       {activeSection === 'overview' ? (
         <DashboardOverview />
+      ) : activeSection === 'virtual-keys' ? (
+        <VirtualKeysPanel />
+      ) : activeSection === 'provider-keys' ? (
+        <ProviderKeysPanel />
+      ) : activeSection === 'org-settings' ? (
+        <OrgSettingsPanel />
       ) : (
         <section className="state-card">
-          <h1 className="page-title">
-            {activeSection === 'traces'
-              ? 'Request Traces'
-              : activeSection === 'virtual-keys'
-                ? 'Virtual Keys'
-                : 'Provider Keys'}
-          </h1>
+          <h1 className="page-title">Request Traces</h1>
           <p className="state-description">
-            This section is scheduled for the next control-plane subphase. Use Overview to inspect
-            canonical usage, budget, latency, and provider distribution.
+            Trace explorer is scheduled for the next subphase. Use Overview to inspect canonical
+            usage, budget, latency, and provider distribution.
           </p>
           <button
             type="button"

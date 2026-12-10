@@ -2,8 +2,18 @@ import {
   ApiClientError,
   type ApiErrorCode,
   type AuthPrincipal,
+  type CreateProviderCredentialRequest,
+  type CreateVirtualKeyRequest,
+  type CreateVirtualKeyResponse,
   type ObservabilityAggregates,
+  type OrgSettings,
+  type OrgUserItem,
+  type ProviderCredentialItem,
+  type UpdateProviderCredentialRequest,
   type UsageBudgetSummary,
+  type UserRole,
+  type VirtualKeyItem,
+  type VirtualKeyPolicy,
 } from './types';
 
 let inMemoryCsrfToken: string | null = null;
@@ -169,4 +179,92 @@ export async function getObservabilityAggregates(params?: {
   return apiFetch<ObservabilityAggregates>(
     `/api/observability/aggregates${query ? `?${query}` : ''}`,
   );
+}
+
+// SW-4.3.1: Virtual key management
+export async function listVirtualKeys(): Promise<VirtualKeyItem[]> {
+  const res = await apiFetch<{ keys: VirtualKeyItem[] } | VirtualKeyItem[]>('/api/keys');
+  return Array.isArray(res) ? res : res.keys;
+}
+
+export async function createVirtualKey(
+  payload: CreateVirtualKeyRequest,
+): Promise<CreateVirtualKeyResponse> {
+  return apiFetch<CreateVirtualKeyResponse>('/api/keys', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateVirtualKeyPolicy(
+  id: string,
+  policy: VirtualKeyPolicy,
+): Promise<VirtualKeyItem> {
+  return apiFetch<VirtualKeyItem>(`/api/keys/${encodeURIComponent(id)}/policy`, {
+    method: 'PUT',
+    body: JSON.stringify(policy),
+  });
+}
+
+export async function revokeVirtualKey(id: string): Promise<void> {
+  await apiFetch<void>(`/api/keys/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// SW-4.3.2: Provider credential vault
+export async function listProviderCredentials(): Promise<ProviderCredentialItem[]> {
+  const res = await apiFetch<{ credentials: ProviderCredentialItem[] } | ProviderCredentialItem[]>(
+    '/api/provider-keys',
+  );
+  return Array.isArray(res) ? res : res.credentials;
+}
+
+export async function createProviderCredential(
+  payload: CreateProviderCredentialRequest,
+): Promise<ProviderCredentialItem> {
+  return apiFetch<ProviderCredentialItem>('/api/provider-keys', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateProviderCredential(
+  id: string,
+  payload: UpdateProviderCredentialRequest,
+): Promise<ProviderCredentialItem> {
+  return apiFetch<ProviderCredentialItem>(`/api/provider-keys/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteProviderCredential(id: string): Promise<void> {
+  await apiFetch<void>(`/api/provider-keys/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// SW-4.3.3: Organization settings and role management
+export async function getOrgSettings(): Promise<OrgSettings> {
+  return apiFetch<OrgSettings>('/api/org/settings');
+}
+
+export async function updateOrgBudget(monthlyBudgetMicrodollars: string): Promise<OrgSettings> {
+  return apiFetch<OrgSettings>('/api/org/settings', {
+    method: 'PATCH',
+    body: JSON.stringify({ monthlyBudgetMicrodollars }),
+  });
+}
+
+export async function listOrgUsers(): Promise<OrgUserItem[]> {
+  const res = await apiFetch<{ users: OrgUserItem[] } | OrgUserItem[]>('/api/org/users');
+  return Array.isArray(res) ? res : res.users;
+}
+
+export async function updateUserRole(userId: string, role: UserRole): Promise<OrgUserItem> {
+  return apiFetch<OrgUserItem>(`/api/org/users/${encodeURIComponent(userId)}/role`, {
+    method: 'PATCH',
+    body: JSON.stringify({ role }),
+  });
 }
