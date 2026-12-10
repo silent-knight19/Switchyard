@@ -1,0 +1,37 @@
+{
+  "benchmark": "SW-4.8.1-streaming-overhead",
+  "timestamp": "2026-12-10T20:04:02.609Z",
+  "iterations": 50,
+  "direct": {
+    "count": 50,
+    "ttftMs": {
+      "p50": 2.793,
+      "p95": 3.543,
+      "p99": 16.912
+    },
+    "totalMs": {
+      "p50": 11.783,
+      "p95": 13.436,
+      "p99": 25.07
+    }
+  },
+  "switchyard": {
+    "count": 50,
+    "ttftMs": {
+      "p50": 3.276,
+      "p95": 4.166,
+      "p99": 5.748
+    },
+    "totalMs": {
+      "p50": 12.303,
+      "p95": 13.558,
+      "p99": 14.188
+    }
+  },
+  "overheadMs": {
+    "ttftP50": 0.483,
+    "ttftP95": 0.623,
+    "totalP50": 0.52,
+    "totalP95": 0.122
+  }
+}
