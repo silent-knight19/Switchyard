@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SseParser, type SseFrame } from './sse-parser.js';
+import { assertSseContentType, SseParser, type SseFrame } from './sse-parser.js';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 
@@ -89,5 +89,70 @@ describe('SW-3.1.1 SSE parser', () => {
     expect(() =>
       parse(...Array.from({ length: 4 }, () => encode(quarter)), encode('data\n')),
     ).toThrow('EVENT_TOO_LARGE');
+  });
+});
+
+describe('SW-3.1.2 SSE limits', () => {
+  it('applies byte limits independently of Unicode fragmentation', () => {
+    const parser = new SseParser(() => {}, { maxLineBytes: 8 });
+    parser.push(encode('data:é'));
+    expect(() => parser.push(encode('é'))).toThrow('LINE_TOO_LARGE');
+  });
+
+  it('bounds accumulated data fields and resets the event budget on dispatch', () => {
+    const frames: SseFrame[] = [];
+    const parser = new SseParser((frame) => frames.push(frame), { maxEventBytes: 7 });
+    parser.push(encode('data:x\n\ndata:y\n\n'));
+    expect(frames).toHaveLength(2);
+    parser.push(encode('data:x\n'));
+    expect(() => parser.push(encode('data:y\n'))).toThrow('EVENT_TOO_LARGE');
+  });
+
+  it('counts all wire bytes and emits the same allowed prefix for every split', () => {
+    const prefix = encode('\uFEFF:c\r\ndata:x\r\n\r\n');
+    const wire = encode('\uFEFF:c\r\ndata:x\r\n\r\n!');
+    expect(new SseParser(() => {}, { maxStreamBytes: prefix.length }).finish()).toBe('eof');
+    for (let split = 0; split <= wire.length; split++) {
+      const frames: SseFrame[] = [];
+      const parser = new SseParser((frame) => frames.push(frame), {
+        maxStreamBytes: prefix.length,
+      });
+      expect(() => {
+        parser.push(wire.subarray(0, split));
+        parser.push(wire.subarray(split));
+      }).toThrow('STREAM_TOO_LARGE');
+      expect(frames).toEqual([{ kind: 'data', data: 'x' }]);
+      expect(() => parser.finish()).toThrow('STREAM_TOO_LARGE');
+    }
+    const exact = new SseParser(() => {}, { maxStreamBytes: prefix.length });
+    exact.push(prefix);
+    expect(exact.finish()).toBe('eof');
+  });
+
+  it.each([0, -1, Infinity, NaN, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid stream limits (%s)',
+    (maxStreamBytes) => {
+      expect(() => new SseParser(() => {}, { maxStreamBytes })).toThrow(RangeError);
+    },
+  );
+
+  it('rejects buffer limits above the architecture ceilings', () => {
+    expect(() => new SseParser(() => {}, { maxLineBytes: 256 * 1024 + 1 })).toThrow(RangeError);
+    expect(() => new SseParser(() => {}, { maxEventBytes: 1024 * 1024 + 1 })).toThrow(RangeError);
+  });
+
+  it('accepts the SSE MIME type case-insensitively with parameters', () => {
+    expect(() => assertSseContentType('Text/Event-Stream; charset="utf-8"')).not.toThrow();
+  });
+
+  it.each([
+    null,
+    '',
+    'application/json',
+    'text/event-streaming',
+    'text/event-stream, text/html',
+    'text/event-stream\r\nx: y',
+  ])('rejects invalid or non-SSE content types (%s)', (value) => {
+    expect(() => assertSseContentType(value)).toThrow('INVALID_CONTENT_TYPE');
   });
 });
