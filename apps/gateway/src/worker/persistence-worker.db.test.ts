@@ -36,6 +36,7 @@ import {
   deterministicAttemptJobId,
   enqueueAttemptPersistence,
   InvalidPersistencePayloadError,
+  LedgerAckError,
   persistAttemptAndAck,
 } from './persistence-worker.js';
 import { AdjustmentConflictError, applyCostAdjustment } from './adjustments.js';
@@ -490,6 +491,40 @@ describe('SW-2.7.1–SW-2.7.5: Persistence worker, adjustments, timeout recovery
     } finally {
       await queue.close();
     }
+  });
+
+  it('retains the committed cost when Redis acknowledgement fails and a job retries', async () => {
+    const { requestId, attemptId } = await seedReservedAttempt();
+    const payload = {
+      requestId,
+      attemptId,
+      orgId,
+      billingPeriod,
+      outcome: 'completed' as const,
+      tokensIn: 2,
+      tokensOut: 4,
+      durationMs: 5,
+      httpStatus: 200,
+      actualCostMicrodollars: '44',
+      costStatus: 'confirmed' as const,
+    };
+    const unreachableRedis = {
+      mget: async () => {
+        throw new Error('Redis unavailable');
+      },
+    } as unknown as Redis;
+    await expect(
+      persistAttemptAndAck(payload, { pgPool: workerPool, redis: unreachableRedis }),
+    ).rejects.toThrow(LedgerAckError);
+    await expect(
+      persistAttemptAndAck(
+        { ...payload, actualCostMicrodollars: '99' },
+        {
+          pgPool: workerPool,
+          redis: workerRedis,
+        },
+      ),
+    ).resolves.toMatchObject({ effectiveCostMicrodollars: '44', status: 'acked' });
   });
 
   it('bounds queue shutdown when the Redis service stops answering', async () => {
