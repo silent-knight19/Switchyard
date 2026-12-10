@@ -1,3 +1,4 @@
+import { validateOpenAiChat } from '../providers/openai-chat.js';
 import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
@@ -70,6 +71,7 @@ export interface AdmissionProcess {
   >;
   readonly recovery?: GatewayRecovery;
   readonly persistenceQueue?: ReturnType<typeof createAttemptPersistenceQueue>;
+  readonly provider?: 'openai';
   readonly concurrencyLimits: Required<Omit<ConcurrencyLimits, 'virtualKey'>>;
 }
 
@@ -297,8 +299,10 @@ export class AdmissionOrchestrator {
         retryable: false,
       });
     }
-    const pricing = getModelPricing(MOCK_PROVIDER, validated.model);
-    const outputTokens = validated.max_tokens ?? pricing.maxOutputTokens;
+    const provider = this.processState.provider ?? MOCK_PROVIDER;
+    if (provider === 'openai') validateOpenAiChat(validated);
+    const pricing = getModelPricing(provider, validated.model);
+    const outputTokens = validated.max_tokens ?? Math.min(4096, pricing.maxOutputTokens);
     if (
       outputTokens > pricing.maxOutputTokens ||
       (validated.stream && !pricing.supportsStreaming)
@@ -334,12 +338,19 @@ export class AdmissionOrchestrator {
 
     const requestId = input.requestId ?? crypto.randomUUID();
     const attemptId = crypto.randomUUID();
-    const provider = MOCK_PROVIDER;
     const inputTokens = validated.messages.reduce(
       (total, message) =>
         total + 4 + Buffer.byteLength(message.content) + Buffer.byteLength(message.name ?? ''),
       2,
     );
+    if (provider === 'openai' && inputTokens + outputTokens > 272_000) {
+      throw new PolicyError({
+        code: 'INVALID_REQUEST',
+        message: 'Request exceeds the supported provider token budget',
+        httpStatus: 400,
+        retryable: false,
+      });
+    }
     const estimatedCostMicrodollars =
       calculateTokenCostMicrodollars(BigInt(inputTokens), pricing.inputMicrodollarsPerMillion) +
       calculateTokenCostMicrodollars(BigInt(outputTokens), pricing.outputMicrodollarsPerMillion);

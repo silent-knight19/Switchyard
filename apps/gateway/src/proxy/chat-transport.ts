@@ -8,7 +8,8 @@ import type {
   ProviderDispatchRequest,
   SyntheticDispatcher,
 } from '../providers/contracts.js';
-import { upstreamLimits } from '../providers/https-transport.js';
+import { ProviderCredentialUnavailable } from '../providers/openai-credential.js';
+import { upstreamLimits, UpstreamTransportError } from '../providers/https-transport.js';
 import { normalizeSyntheticReply } from '../providers/synthetic-mock.js';
 import {
   AdmissionRejectedError,
@@ -246,6 +247,9 @@ export function registerPrivateChatRoute(
                     'Chat upstream attempt failed',
                   );
                 }
+                const undispatched = error instanceof ProviderCredentialUnavailable;
+                const providerStatus =
+                  error instanceof UpstreamTransportError ? error.httpStatus : undefined;
                 return {
                   outcome: client.signal.aborted
                     ? 'client_aborted'
@@ -256,10 +260,18 @@ export function registerPrivateChatRoute(
                         : timedOut
                           ? 'pre_token_timeout'
                           : 'pre_token_error',
-                  httpStatus: client.signal.aborted ? 499 : timedOut ? 504 : 502,
+                  httpStatus: client.signal.aborted
+                    ? 499
+                    : timedOut
+                      ? 504
+                      : undispatched
+                        ? 503
+                        : providerStatus === 429
+                          ? 429
+                          : 502,
                   tokensIn: null,
                   tokensOut: null,
-                  actualCostMicrodollars: null,
+                  actualCostMicrodollars: undispatched ? 0n : null,
                   durationMs: Math.round(performance.now() - started),
                   errorCode: client.signal.aborted
                     ? 'CLIENT_ABORTED'
