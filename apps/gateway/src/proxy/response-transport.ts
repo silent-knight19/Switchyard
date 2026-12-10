@@ -124,7 +124,7 @@ export async function forwardProviderStream(
   return true;
 }
 
-export async function readProviderJson(body: ProviderBody, signal: AbortSignal) {
+export async function readJsonBody(body: ProviderBody, signal: AbortSignal): Promise<unknown> {
   if (body.contentType.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
     throw new ResponseTransportError('INVALID_PROVIDER_BODY');
   }
@@ -135,7 +135,9 @@ export async function readProviderJson(body: ProviderBody, signal: AbortSignal) 
     buffer.set(bytes, size);
     size += bytes.length;
   }
-  return parseNormalizedProviderReply(
-    JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size))),
-  );
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)));
+}
+
+export async function readProviderJson(body: ProviderBody, signal: AbortSignal) {
+  return parseNormalizedProviderReply(await readJsonBody(body, signal));
 }

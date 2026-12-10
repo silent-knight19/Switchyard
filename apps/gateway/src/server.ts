@@ -1,3 +1,4 @@
+import { loopbackMockResponseSource } from './providers/loopback-mock.js';
 import {
   mockResponseSource,
   privateChatEnabled,
@@ -266,7 +267,9 @@ export async function startServer(
       registerPrivateChatRoute(
         app,
         syntheticAdmission,
-        mockResponseSource(new SyntheticMockDispatcher()),
+        config.MOCK_UPSTREAM_PORT === undefined
+          ? mockResponseSource(new SyntheticMockDispatcher())
+          : loopbackMockResponseSource(config.MOCK_UPSTREAM_PORT),
         config.BROWSER_ORIGIN,
       );
     }
