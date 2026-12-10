@@ -3,7 +3,8 @@
 import React, { useEffect, useState } from 'react';
 import type { AuthPrincipal } from '../lib/types';
 
-export type NavSection = 'overview' | 'traces' | 'virtual-keys' | 'provider-keys' | 'org-settings';
+export type NavSection =
+  'overview' | 'playground' | 'traces' | 'virtual-keys' | 'provider-keys' | 'org-settings';
 
 interface NavItem {
   id: NavSection;
@@ -13,6 +14,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'playground', label: 'Playground' },
   { id: 'traces', label: 'Request Traces' },
   { id: 'virtual-keys', label: 'Virtual Keys', adminOnly: true },
   { id: 'provider-keys', label: 'Provider Keys', adminOnly: true },
