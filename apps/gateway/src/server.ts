@@ -1,3 +1,8 @@
+import {
+  mockResponseSource,
+  privateChatEnabled,
+  registerPrivateChatRoute,
+} from './proxy/chat-transport.js';
 import { GatewayRecovery } from './recovery/gateway-recovery.js';
 import { randomUUID } from 'node:crypto';
 import { AdmissionOrchestrator } from './services/admission-orchestrator.js';
@@ -242,10 +247,11 @@ export async function startServer(
       });
       persistenceQueue.on('error', () => app.log.warn('Attempt persistence queue unavailable'));
       app.addHook('onClose', () => persistenceQueue.disconnect());
+      const dispatcher = new SyntheticMockDispatcher();
       syntheticAdmission = new AdmissionOrchestrator(
         context.postgres.pool,
         context.redis.redis,
-        new SyntheticMockDispatcher(),
+        dispatcher,
         {
           gatewayInstanceId: randomUUID(),
           gatewayEpoch: session.epoch,
@@ -254,6 +260,14 @@ export async function startServer(
           concurrencyLimits: { global: 64, org: 16, provider: 64 },
           persistenceQueue,
         },
+      );
+    }
+    if (syntheticAdmission && privateChatEnabled(config)) {
+      registerPrivateChatRoute(
+        app,
+        syntheticAdmission,
+        mockResponseSource(new SyntheticMockDispatcher()),
+        config.BROWSER_ORIGIN,
       );
     }
     await app.listen({ port: config.PORT, host: config.HOST });
