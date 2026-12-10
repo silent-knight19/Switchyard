@@ -1,4 +1,6 @@
-# Phase 4 Completion Evidence
+# Phase 4 Historical Implementation Evidence
+
+**Not an acceptance record.** Earlier local checks and isolated benchmark experiments do not establish integrated Phase 4 completion. The open PRs require current CI, actual browser-to-Gateway integration, provider dispatch verification, and real application benchmarks.
 
 - **Branch:** `swarm/phase-4.8` (from `swarm/phase-4.7`)
 - **Verification Commands:**
@@ -10,7 +12,7 @@
   - `git diff --check` — exit 0
   - `docker compose config --quiet` — exit 0
   - `pnpm --filter @switchyard/gateway test:db src/lifecycle/runtime-failure.db.test.ts` — exit 0 (3/3 passed)
-- **Benchmarks:**
+- **Synthetic experiment outputs (not release benchmarks):**
   - `bench/results/streaming-overhead.json`
   - `bench/results/budget-concurrency.json`
   - `bench/results/slow-client.json`
