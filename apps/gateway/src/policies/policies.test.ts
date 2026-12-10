@@ -162,27 +162,15 @@ describe('SW-2.5.4 Request validation & PII-redaction guard', () => {
     ).toThrow(PolicyError);
   });
 
-  it('rejects dispatch requiring PII redaction until Phase 3', () => {
-    expect(() =>
-      validateDispatchRequest(
-        {
-          model: 'mock:mock-deterministic-v1',
-          messages: [{ role: 'user', content: 'my ssn is 123-45-6789' }],
-          pii_redaction: true,
-        },
-        100,
-      ),
-    ).toThrowError(/Phase 3/i);
-
-    expect(() =>
-      validateDispatchRequest(
-        {
-          model: 'mock:mock-deterministic-v1',
-          messages: [{ role: 'user', content: 'hello' }],
-        },
-        100,
-        { maxBodyBytes: 1024, maxMessages: 10, requirePiiRedaction: true },
-      ),
-    ).toThrowError(/Phase 3/i);
+  it('preserves the request redaction opt-in for admission', () => {
+    const request = validateDispatchRequest(
+      {
+        model: 'mock:mock-deterministic-v1',
+        messages: [{ role: 'user', content: 'hello' }],
+        pii_redaction: true,
+      },
+      100,
+    );
+    expect(request.pii_redaction).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import type { ProviderStreamEvent } from '@switchyard/shared';
+import { upstreamLimits } from '../providers/https-transport.js';
 import { assertSseContentType, SseParser } from './sse-parser.js';
 import {
   parseNormalizedProviderReply,
@@ -37,7 +38,14 @@ async function* readBody(body: ProviderBody, signal: AbortSignal) {
   try {
     while (true) {
       signal.throwIfAborted();
-      const result = await withAbort(Promise.resolve(iterator.next()), signal);
+      const inactivity = new AbortController();
+      const timer = setTimeout(() => {
+        inactivity.abort(new DOMException('Upstream body inactive', 'TimeoutError'));
+      }, upstreamLimits.idleMs);
+      const result = await withAbort(
+        Promise.resolve().then(() => iterator.next()),
+        AbortSignal.any([signal, inactivity.signal]),
+      ).finally(() => clearTimeout(timer));
       if (result.done) {
         ended = true;
         return;

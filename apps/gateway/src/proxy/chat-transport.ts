@@ -8,6 +8,7 @@ import type {
   ProviderDispatchRequest,
   SyntheticDispatcher,
 } from '../providers/contracts.js';
+import { upstreamLimits } from '../providers/https-transport.js';
 import { normalizeSyntheticReply } from '../providers/synthetic-mock.js';
 import {
   AdmissionRejectedError,
@@ -22,7 +23,7 @@ import {
   type ProviderBody,
 } from './response-transport.js';
 
-const REQUEST_DEADLINE_MS = 15_000;
+const REQUEST_DEADLINE_MS = upstreamLimits.totalMs;
 const REQUEST_BODY_LIMIT = 512 * 1024;
 const errorEvent = { kind: 'error', code: 'UPSTREAM_ERROR' } as const;
 
@@ -107,9 +108,24 @@ export function registerPrivateChatRoute(
     '/v1/chat/completions',
     {
       bodyLimit: REQUEST_BODY_LIMIT,
+      errorHandler(error, request, reply) {
+        const failureStatus = error.statusCode ?? 500;
+        const code =
+          failureStatus === 413
+            ? 'PAYLOAD_TOO_LARGE'
+            : failureStatus < 500
+              ? 'INVALID_REQUEST'
+              : 'REQUEST_INTERRUPTED';
+        request.log.warn({ code }, 'Chat request rejected');
+        return reply
+          .header('cache-control', 'no-store')
+          .code(failureStatus)
+          .send({ error: { code } });
+      },
       config: { authz: { principal: 'virtual_key' } },
     },
     async (request, reply) => {
+      reply.header('cache-control', 'no-store');
       const principal = request.principal;
       const policy = keyPolicy.safeParse(
         principal?.type === 'virtual_key' ? principal.keyPolicy : undefined,
@@ -177,22 +193,33 @@ export function registerPrivateChatRoute(
               let sawContent = false;
               const parent = dispatchRequest.signal ?? requestSignal;
               const operationSignal = AbortSignal.any([parent, upstream.signal]);
+              const firstContent = new AbortController();
+              const firstContentTimer = setTimeout(() => {
+                firstContent.abort(
+                  new DOMException('Upstream first token deadline', 'TimeoutError'),
+                );
+              }, upstreamLimits.firstTokenMs);
+              const responseSignal = AbortSignal.any([operationSignal, firstContent.signal]);
               try {
-                operationSignal.throwIfAborted();
+                responseSignal.throwIfAborted();
                 const body = await withAbort(
-                  open({ ...dispatchRequest, signal: operationSignal }, wantsStream),
-                  operationSignal,
+                  open({ ...dispatchRequest, signal: responseSignal }, wantsStream),
+                  responseSignal,
                 );
                 const bodySignal = body.failure
-                  ? AbortSignal.any([operationSignal, body.failure])
-                  : operationSignal;
+                  ? AbortSignal.any([responseSignal, body.failure])
+                  : responseSignal;
                 if (wantsStream) {
                   const succeeded = await forwardProviderStream(body, bodySignal, async (event) => {
                     if (event.kind === 'usage') {
                       finalUsage = event;
                       return;
                     }
-                    if (event.kind === 'content') sawContent = true;
+                    if (event.kind === 'content') {
+                      clearTimeout(firstContentTimer);
+                      sawContent = true;
+                      dispatchRequest.captureResponseText?.(event.text);
+                    }
                     await writeEvent(event, bodySignal);
                   });
                   if (succeeded !== (body.attempt.outcome === 'completed'))
@@ -203,12 +230,22 @@ export function registerPrivateChatRoute(
                     throw new Error('Mismatched provider completion');
                   }
                 }
+                if (json?.kind === 'completed') dispatchRequest.captureResponseText?.(json.text);
                 return body.attempt;
-              } catch {
+              } catch (error) {
                 upstream.abort();
                 const timedOut =
                   deadline.aborted ||
+                  (error instanceof Error && error.name === 'TimeoutError') ||
                   (parent.reason instanceof Error && parent.reason.name === 'TimeoutError');
+                if (!client.signal.aborted && !shutdown.signal.aborted) {
+                  request.log.warn(
+                    {
+                      code: timedOut ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR',
+                    },
+                    'Chat upstream attempt failed',
+                  );
+                }
                 return {
                   outcome: client.signal.aborted
                     ? 'client_aborted'
@@ -230,6 +267,8 @@ export function registerPrivateChatRoute(
                       ? 'UPSTREAM_TIMEOUT'
                       : 'UPSTREAM_ERROR',
                 };
+              } finally {
+                clearTimeout(firstContentTimer);
               }
             },
           },

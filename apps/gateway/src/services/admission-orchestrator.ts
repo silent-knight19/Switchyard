@@ -50,6 +50,7 @@ import {
   validateDispatchRequest,
   type RequestValidationPolicy,
 } from '../policies/request-validation.js';
+import { PayloadCapture, redactRequest } from '../privacy/payload-policy.js';
 import type {
   AttemptFinalizationOwnership,
   AttemptFinalizer,
@@ -283,14 +284,6 @@ export class AdmissionOrchestrator {
         retryable: false,
       });
     }
-    if (keyPolicy.piiRedactionEnabled) {
-      throw new PolicyError({
-        code: 'PII_REDACTION_UNAVAILABLE',
-        message: 'Dispatch requires PII redaction',
-        httpStatus: 501,
-        retryable: false,
-      });
-    }
     const validated = validateDispatchRequest(
       input.rawBody,
       input.rawBodyBytes,
@@ -317,6 +310,12 @@ export class AdmissionOrchestrator {
         retryable: false,
       });
     }
+
+    const redact =
+      keyPolicy.piiRedactionEnabled ||
+      validated.pii_redaction === true ||
+      input.validationPolicy?.requirePiiRedaction === true;
+    const prepared = redact ? redactRequest(validated) : { request: validated, count: 0 };
 
     const deadlineMs = Math.min(input.deadlineAt.getTime(), input.hardDeadlineAt.getTime());
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs > Date.now() + 300_000) {
@@ -373,6 +372,7 @@ export class AdmissionOrchestrator {
         gatewayInstanceId,
         gatewayEpoch,
         requestedModel: validated.model,
+        piiRedactedCount: prepared.count,
         deadlineAt: input.deadlineAt,
       });
 
@@ -533,6 +533,7 @@ export class AdmissionOrchestrator {
         gatewayEpoch,
       };
 
+      let capture: PayloadCapture | undefined;
       // SW-2.6.2 step 5: Final dispatch eligibility / deadline checks
       let attemptResult: NormalizedAttemptResult;
       const controller = new AbortController();
@@ -562,6 +563,7 @@ export class AdmissionOrchestrator {
         assertPreDispatchEligible({ fencing, hardDeadlineAt });
         signal.throwIfAborted();
         try {
+          if (keyPolicy.storePayloads) capture = new PayloadCapture(prepared.request);
           attemptResult = await dispatcher.dispatch({
             requestId,
             attemptId,
@@ -569,6 +571,8 @@ export class AdmissionOrchestrator {
             provider,
             model: validated.model,
             hardDeadlineAt,
+            payload: prepared.request,
+            ...(capture ? { captureResponseText: (text: string) => capture?.append(text) } : {}),
             signal,
           });
         } catch {
@@ -629,6 +633,27 @@ export class AdmissionOrchestrator {
         totalLatencyMs: attemptResult.durationMs,
         errorCode: attemptResult.errorCode,
       });
+
+      if (capture) {
+        const trace = capture;
+        await withTenant(this.pool, orgId, async (client) => {
+          await client.query(
+            `INSERT INTO public.trace_payloads
+               (request_id, org_id, request_body, response_text, truncated, expires_at)
+             VALUES ($1, $2, $3::jsonb, $4, $5, clock_timestamp() + interval '168 hours')
+             ON CONFLICT (request_id) DO NOTHING`,
+            [
+              requestId,
+              orgId,
+              trace.requestBody,
+              attemptResult.outcome === 'completed' ? trace.response(redact) : null,
+              trace.truncated,
+            ],
+          );
+        }).catch(() => {
+          // Optional trace storage must not turn a settled attempt into a failed response.
+        });
+      }
 
       return {
         requestId,
