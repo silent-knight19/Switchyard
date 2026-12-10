@@ -30,6 +30,8 @@ pnpm --filter @switchyard/gateway test:db \
   src/worker/persistence-worker.db.test.ts
 ```
 
+The focused command passed 33 tests across four suites. The workspace test suite passed 808 tests, and the high-severity audit gate passed with one low-severity advisory.
+
 The recovery tests exercise missing Redis state, an isolated flush and restart, noeviction OOM, a partial Lua mutation, a ledger writer holding the recovery lock, a draining callback with known usage, and UTC month isolation. They verify that the worker rebuilds against PostgreSQL under tenant restrictions and that admission resumes only after the rebuilt totals and holds match.
 
 ## Review boundaries

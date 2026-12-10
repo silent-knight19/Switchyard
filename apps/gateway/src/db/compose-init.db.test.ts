@@ -426,6 +426,40 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
     });
   });
 
+  it('reopens the accounting gate after the runtime worker verifies the startup generation', async () => {
+    let generation = '';
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const [gate, activeGeneration] = run(
+        'docker',
+        [
+          'exec',
+          redisContainer,
+          'redis-cli',
+          '--raw',
+          'MGET',
+          'gateway:admission_gate',
+          'gateway:admission_generation',
+        ],
+        composeEnv,
+      )
+        .trim()
+        .split('\n');
+      if (gate === 'ready' && activeGeneration) {
+        generation = activeGeneration;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    const info = run(
+      'docker',
+      ['exec', redisContainer, 'redis-cli', '--raw', 'INFO', 'server'],
+      composeEnv,
+    );
+    const runId = info.match(/run_id:([^\r\n]+)/)?.[1];
+    expect(runId).toBeTruthy();
+    expect(generation.split('|')).toEqual([runId, '1']);
+  });
+
   it('preserves data and idempotency across restart', async () => {
     // Stop and re-start stack
     run('docker', ['compose', '-p', projectName, 'stop'], composeEnv);
