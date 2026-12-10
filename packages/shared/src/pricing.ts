@@ -32,7 +32,21 @@ export const MOCK_DETERMINISTIC_MODEL: ModelPricingEntry = {
   supportsStreaming: true,
 };
 
-const PRICING_ENTRIES: readonly ModelPricingEntry[] = [MOCK_DETERMINISTIC_MODEL];
+export const OPENAI_CHAT_MODEL: ModelPricingEntry = {
+  provider: 'openai',
+  modelId: 'gpt-5.4-mini-2026-03-17',
+  inputMicrodollarsPerMillion: 750_000n,
+  outputMicrodollarsPerMillion: 4_500_000n,
+  currency: 'USD',
+  effectiveDate: '2026-12-10',
+  pricingSourceUrl: 'https://developers.openai.com/api/docs/models/gpt-5.4-mini',
+  lastVerified: '2026-12-10',
+  maxOutputTokens: 128_000,
+  supportsReasoning: true,
+  supportsStreaming: true,
+};
+
+const PRICING_ENTRIES: readonly ModelPricingEntry[] = [MOCK_DETERMINISTIC_MODEL, OPENAI_CHAT_MODEL];
 
 const PRICING_INDEX = new Map<string, ModelPricingEntry>(
   PRICING_ENTRIES.map((entry) => [`${entry.provider}:${entry.modelId}`, entry]),

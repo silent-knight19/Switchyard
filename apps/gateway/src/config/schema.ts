@@ -79,6 +79,7 @@ export const rawEnvSchema = z
     // Security & Feature Flags
     COOKIE_SECURE: strictBoolean.default(false),
     TLS_VERIFY: strictBoolean.default(true),
+    OPENAI_PROVIDER_ENABLED: strictBoolean.optional(),
     MOCK_PROVIDER_ENABLED: strictBoolean.default(false),
     MOCK_UPSTREAM_PORT: portNumber.optional(),
     DEMO_SEEDING_ENABLED: strictBoolean.default(false),
@@ -138,6 +139,14 @@ export const rawEnvSchema = z
         code: z.ZodIssueCode.custom,
         path: ['BROWSER_ORIGIN'],
         message: err instanceof Error ? err.message : 'Invalid browser origin configuration',
+      });
+    }
+
+    if (data.OPENAI_PROVIDER_ENABLED && data.MOCK_PROVIDER_ENABLED) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['OPENAI_PROVIDER_ENABLED'],
+        message: 'Select one active provider profile',
       });
     }
 
