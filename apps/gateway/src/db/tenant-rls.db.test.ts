@@ -101,9 +101,7 @@ describe('SW-1.4.1 Transaction-Scoped Tenant Context & SW-1.4.2 PostgreSQL RLS P
     await seeder.connect();
     try {
       // Initialize gateway_control singleton
-      await seeder.query(
-        'INSERT INTO gateway_control (id, gateway_epoch, updated_at) VALUES (1, 1, clock_timestamp())',
-      );
+      await seeder.query('UPDATE gateway_control SET gateway_epoch = 1 WHERE id = 1');
 
       // Seed organizations A and B
       await seeder.query(`

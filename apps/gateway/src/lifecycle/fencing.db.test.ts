@@ -42,9 +42,6 @@ describe('singleton-epoch & admission-fencing (SW-2.2.2, SW-2.2.3)', () => {
       connectionString: db.url,
     });
     await runMigrations(adminPool);
-    await adminPool.query(
-      'INSERT INTO public.gateway_control (id, gateway_epoch, updated_at) VALUES (1, 1, NOW()) ON CONFLICT (id) DO NOTHING',
-    );
 
     appPool = new pg.Pool({
       connectionString: roleConnectionString(db.url, 'gateway_app', passwords.gateway_app),

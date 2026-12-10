@@ -21,6 +21,7 @@ import { createCsrfProtectionPreHandler, validateOrigin } from './csrf.js';
 import { CsrfError, SessionError } from './types.js';
 import { loadConfig } from '../config/index.js';
 import { buildApp } from '../app.js';
+import { LifecycleCoordinator } from '../lifecycle/state.js';
 import * as authBarrel from './index.js';
 
 /**
@@ -798,12 +799,8 @@ describe('SW-1.5.3: Fastify HTTP Injection & Security Test Suite', () => {
       const mockRed = { checkReadiness: async () => ({ ok: true }) } as unknown as Parameters<
         typeof buildApp
       >[0]['redis'];
-      const mockLife = {
-        getState: () => 'READY',
-        isReady: () => true,
-        isShuttingDown: () => false,
-        assertHealthy: () => {},
-      } as unknown as Parameters<typeof buildApp>[0]['lifecycle'];
+      const mockLife = new LifecycleCoordinator();
+      mockLife.setReady();
 
       const nullLogger = pino({ enabled: false });
       const prodApp = await buildApp({

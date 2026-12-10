@@ -254,12 +254,12 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
     expect(migrateLogs).toContain('applied 0008');
     expect(migrateLogs).toContain('applied 0009');
     expect(migrateLogs).toContain('applied 0010');
-    expect(migrateLogs).toContain('applied 0011');
+    expect(migrateLogs).toContain('applied 0012');
   });
 
   it('records correct SHA-256 checksums in gateway_migrations for all eleven migrations', async () => {
     const expectedFiles = loadMigrationFiles();
-    expect(expectedFiles).toHaveLength(11);
+    expect(expectedFiles).toHaveLength(12);
 
     const client = new pg.Client({
       host: '127.0.0.1',
@@ -276,7 +276,7 @@ describe('SW-1.3.1 / SW-1.3.2 Docker Compose fresh initialization (DB-15, DB-16 
         checksum: string;
       }>('SELECT version, name, checksum FROM gateway_migrations ORDER BY version');
 
-      expect(rows).toHaveLength(11);
+      expect(rows).toHaveLength(12);
       for (let i = 0; i < expectedFiles.length; i += 1) {
         const expected = expectedFiles[i]!;
         const row = rows[i]!;
