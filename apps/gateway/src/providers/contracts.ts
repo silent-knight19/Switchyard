@@ -30,6 +30,8 @@ export interface NormalizedAttemptResult {
   /** Authoritative provider-reported cost in integer microdollars, if available. */
   actualCostMicrodollars: bigint | null;
   errorCode: string | null;
+  retryableUpstream?: boolean;
+  retryAfterMs?: number;
 }
 
 /**
