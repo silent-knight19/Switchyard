@@ -182,39 +182,46 @@ export async function persistAttemptAndAck(
     return updated.rows[0]!.effective_cost_microdollars;
   });
 
-  // Post-commit Redis ACK using committed canonical effective cost
-  const ctrlKeys = orgPeriodControlKeys(payload.orgId, payload.billingPeriod);
-  const [orgGeneration, globalGeneration] = await redis.mget(
-    ctrlKeys.activeGeneration,
-    GLOBAL_ADMISSION_GENERATION_KEY,
-  );
-  if (!orgGeneration || !globalGeneration) throw new LedgerAckError('Redis generation missing');
+  try {
+    // Post-commit Redis ACK using committed canonical effective cost
+    const ctrlKeys = orgPeriodControlKeys(payload.orgId, payload.billingPeriod);
+    const [orgGeneration, globalGeneration] = await redis.mget(
+      ctrlKeys.activeGeneration,
+      GLOBAL_ADMISSION_GENERATION_KEY,
+    );
+    if (!orgGeneration || !globalGeneration) throw new LedgerAckError('Redis generation missing');
 
-  const ackRes = await ackLedger(
-    redis,
-    {
-      orgId: payload.orgId,
-      billingPeriod: payload.billingPeriod,
-      orgGeneration,
-      globalGeneration,
-    },
-    {
+    const ackRes = await ackLedger(
+      redis,
+      {
+        orgId: payload.orgId,
+        billingPeriod: payload.billingPeriod,
+        orgGeneration,
+        globalGeneration,
+      },
+      {
+        attemptId: payload.attemptId,
+        committedCost: BigInt(effectiveCostMicrodollars),
+      },
+    );
+
+    if (ackRes.status !== 'ACKED' && ackRes.status !== 'NOOP') {
+      throw new LedgerAckError(
+        `Unexpected ackLedger status ${ackRes.status} for attempt ${payload.attemptId}`,
+      );
+    }
+
+    return {
       attemptId: payload.attemptId,
-      committedCost: BigInt(effectiveCostMicrodollars),
-    },
-  );
-
-  if (ackRes.status !== 'ACKED' && ackRes.status !== 'NOOP') {
+      status: ackRes.status === 'NOOP' ? 'already_acked' : 'acked',
+      effectiveCostMicrodollars,
+    };
+  } catch (error) {
+    if (error instanceof LedgerAckError) throw error;
     throw new LedgerAckError(
-      `Unexpected ackLedger status ${ackRes.status} for attempt ${payload.attemptId}`,
+      'PostgreSQL committed but Redis acknowledgement could not be verified',
     );
   }
-
-  return {
-    attemptId: payload.attemptId,
-    status: ackRes.status === 'NOOP' ? 'already_acked' : 'acked',
-    effectiveCostMicrodollars,
-  };
 }
 
 export async function enqueueAttemptPersistence(
