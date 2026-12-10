@@ -60,44 +60,11 @@ function validatePlaygroundBody(body: unknown): PlaygroundChatRequest | null {
   };
 }
 
-const defaultPlaygroundHandler: PlaygroundChatHandler = async ({ request }, reply) => {
-  if (request.stream) {
-    reply.raw.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache',
-      connection: 'keep-alive',
-    });
-    const chunk = {
-      id: `chatcmpl-playground-${Date.now()}`,
-      object: 'chat.completion.chunk',
-      model: request.model,
-      choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: 'stop' }],
-    };
-    reply.raw.write(`data: ${JSON.stringify(chunk)}\n\n`);
-    reply.raw.write('data: [DONE]\n\n');
-    reply.raw.end();
-    return;
-  }
-
-  return reply.status(200).send({
-    id: `chatcmpl-playground-${Date.now()}`,
-    object: 'chat.completion',
-    model: request.model,
-    choices: [
-      {
-        index: 0,
-        message: { role: 'assistant', content: '' },
-        finish_reason: 'stop',
-      },
-    ],
-  });
-};
-
 export async function registerPlaygroundRoutes(
   app: AppInstance,
   options: PlaygroundRoutesOptions = {},
 ): Promise<void> {
-  const handler = options.handler ?? defaultPlaygroundHandler;
+  const handler = options.handler;
 
   // SW-4.5.1: Short-lived server-side playground operation (browser-session + CSRF protected)
   app.post(
@@ -121,16 +88,27 @@ export async function registerPlaygroundRoutes(
         });
       }
 
+      // A missing runtime inference adapter is an unavailable operation, not a completion.
+      if (!handler) {
+        return reply.status(503).send({
+          statusCode: 503,
+          error: 'Service Unavailable',
+          message: 'Playground inference is unavailable.',
+        });
+      }
+
       const abortController = new AbortController();
       const onClose = () => {
-        abortController.abort();
+        if (!reply.raw.writableFinished) abortController.abort();
       };
-      req.raw.on('close', onClose);
+      reply.raw.once('close', onClose);
+      if (reply.raw.destroyed) onClose();
 
       try {
+        if (abortController.signal.aborted) return;
         await handler({ principal, request: parsed, signal: abortController.signal }, reply);
       } finally {
-        req.raw.off('close', onClose);
+        reply.raw.off('close', onClose);
       }
     },
   );
