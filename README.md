@@ -6,6 +6,8 @@ Multi-tenant AI Gateway and Control Plane with deterministic accounting, epoch-f
 
 Switchyard is a modular-monolith AI Gateway (`apps/gateway`), Next.js Control Plane (`apps/web`), shared domain package (`packages/shared`), and deterministic mock upstream (`apps/mock-upstream`).
 
+Phase 4 is under integration review. The browser control plane, playground, additional provider runtime integration, and end-to-end benchmark evidence are not yet release accepted.
+
 ## 2. Architecture
 
 - **Gateway (`apps/gateway`)**: Fastify HTTP/SSE server, virtual-key authentication, admission fencing, envelope-encrypted provider keys, and background settlement/recovery worker.
@@ -69,17 +71,11 @@ PostgreSQL migrations live in `apps/gateway/src/db/migrations/` (`0001` through 
 - Health endpoints: `/health/live` and `/health/ready`
 - Traces and request summaries stored in PostgreSQL
 
-## 11. Benchmarks (Measured)
+## 11. Benchmark Status
 
-Measured on Apple M4 (10 cores, 16 GiB RAM), macOS, Node.js `v26.13.1` (see `docs/BENCHMARKS.md` for full details):
+The existing benchmark scripts are isolated synthetic experiments. They do not exercise the full Gateway, real PostgreSQL/Redis accounting, or the actual streaming proxy. Their results are not Switchyard performance measurements.
 
-- **Streaming Overhead (`bench/streaming-overhead.ts`, 50 iterations)**:
-  - Direct TTFT p50: `2.793 ms` | Switchyard TTFT p50: `3.276 ms` (overhead: `0.483 ms`)
-  - Direct Total p50: `11.783 ms` | Switchyard Total p50: `12.303 ms` (overhead: `0.52 ms`)
-- **Budget Concurrency (`bench/budget-concurrency.ts`)**:
-  - 10 / 50 / 100 concurrent requests against `100,000` microdollar budget (`5,000`/req): `accountingEquationValid: true` at all levels (`0` negative balances, `100%` conservation).
-- **Slow-Client Backpressure (`bench/slow-client.ts`)**:
-  - `13` backpressure pauses, `cancelledOnDownstreamClose: true`, RSS `79.02 MB` -> `80.3 MB`, event-loop delay p50 `10.404 ms`.
+End-to-end SW-4.8.1–SW-4.8.3 benchmark verification remains outstanding. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## 12. Testing
 
