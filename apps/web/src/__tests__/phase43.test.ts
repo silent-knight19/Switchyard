@@ -43,7 +43,7 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
         new Response(
           JSON.stringify({
             key: { id: 'k-1', label: 'prod', keyHint: 'sy_...1234', status: 'active' },
-            plaintextKey: 'sy_live_secret_1234',
+            plaintextKey: 'fixture-only',
           }),
           { status: 201 },
         ),
@@ -55,7 +55,7 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
 
     expect(await listVirtualKeys()).toEqual([]);
     const created = await createVirtualKey({ label: 'prod' });
-    expect(created.plaintextKey).toBe('sy_live_secret_1234');
+    expect(created.plaintextKey).toBe('fixture-only');
 
     await updateVirtualKeyPolicy('k-1', {
       modelAllowlist: ['gpt-4o'],
