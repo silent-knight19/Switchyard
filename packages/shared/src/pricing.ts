@@ -51,10 +51,40 @@ export const OPENAI_CHAT_MODEL: ModelPricingEntry = {
   supportsStreaming: true,
 };
 
+export const GEMINI_FLASH_LITE_MODEL: ModelPricingEntry = {
+  provider: 'gemini',
+  modelId: 'gemini-2.5-flash-lite',
+  inputMicrodollarsPerMillion: 100_000n,
+  outputMicrodollarsPerMillion: 400_000n,
+  currency: 'USD',
+  effectiveDate: '2026-12-10',
+  pricingSourceUrl: 'https://ai.google.dev/gemini-api/docs/pricing',
+  lastVerified: '2026-12-10',
+  maxOutputTokens: 65_536,
+  supportsReasoning: true,
+  supportsStreaming: true,
+};
+
+export const GROQ_LLAMA_70B_MODEL: ModelPricingEntry = {
+  provider: 'groq',
+  modelId: 'llama-3.3-70b-versatile',
+  inputMicrodollarsPerMillion: 590_000n,
+  outputMicrodollarsPerMillion: 790_000n,
+  currency: 'USD',
+  effectiveDate: '2026-12-10',
+  pricingSourceUrl: 'https://console.groq.com/docs/models',
+  lastVerified: '2026-12-10',
+  maxOutputTokens: 32_768,
+  supportsReasoning: false,
+  supportsStreaming: true,
+};
+
 const PRICING_ENTRIES: readonly ModelPricingEntry[] = [
   MOCK_DETERMINISTIC_MODEL,
   MOCK_FALLBACK_MODEL,
   OPENAI_CHAT_MODEL,
+  GEMINI_FLASH_LITE_MODEL,
+  GROQ_LLAMA_70B_MODEL,
 ];
 
 const PRICING_INDEX = new Map<string, ModelPricingEntry>(
