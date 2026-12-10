@@ -295,14 +295,14 @@ describe('SW-4.1: ObservabilityService & HTTP routes PostgreSQL integration', ()
           return {
             valid: true,
             user: { id: 'u1', orgId: ORG_A, role: 'admin', emailNormalized: 'a@test.local' },
-            session: { sessionIdHash: Buffer.from('1') },
+            session: { sessionIdHash: Buffer.from('1'), userId: 'u1', orgId: ORG_A },
           };
         }
         if (token === 'member-token') {
           return {
             valid: true,
             user: { id: 'u2', orgId: ORG_A, role: 'member', emailNormalized: 'm@test.local' },
-            session: { sessionIdHash: Buffer.from('2') },
+            session: { sessionIdHash: Buffer.from('2'), userId: 'u2', orgId: ORG_A },
           };
         }
         return { valid: false };
