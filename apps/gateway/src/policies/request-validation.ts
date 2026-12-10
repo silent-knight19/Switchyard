@@ -36,7 +36,7 @@ export type ValidatedDispatchRequest = z.infer<typeof DispatchRequestSchema>;
 
 /**
  * Validates raw request size, strict schema (rejecting unknown fields),
- * message count limits, and PII-redaction guard (SW-2.5.4).
+ * and message count limits.
  */
 export function validateDispatchRequest(
   rawBody: unknown,
@@ -71,7 +71,7 @@ export function validateDispatchRequest(
       retryable: false,
       details: {
         issues: parsed.error.issues.map((issue) => ({
-          path: issue.path.join('.'),
+          path: issue.path.filter((segment) => typeof segment === 'number').join('.'),
           code: issue.code,
         })),
       },
@@ -87,16 +87,6 @@ export function validateDispatchRequest(
       httpStatus: 400,
       retryable: false,
       details: { messageCount: data.messages.length, maxMessages: policy.maxMessages },
-    });
-  }
-
-  if (data.pii_redaction === true || policy.requirePiiRedaction === true) {
-    throw new PolicyError({
-      code: 'PII_REDACTION_UNAVAILABLE',
-      message:
-        'Dispatch requiring PII redaction is rejected until Phase 3 PII redaction is implemented',
-      httpStatus: 501,
-      retryable: false,
     });
   }
 

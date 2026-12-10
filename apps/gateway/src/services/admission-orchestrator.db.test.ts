@@ -1,5 +1,6 @@
 import fastify from 'fastify';
 import { mockResponseSource, registerPrivateChatRoute } from '../proxy/chat-transport.js';
+import { MAX_JSON_REPLY_BYTES } from '../proxy/response-transport.js';
 import crypto from 'node:crypto';
 import Redis from 'ioredis';
 import { MOCK_DETERMINISTIC_MODEL } from '@switchyard/shared';
@@ -405,21 +406,56 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
     expect(spy.calls).toHaveLength(0);
   });
 
-  it('rejects a tenant policy requiring unavailable PII redaction', async () => {
-    const input = baseInput();
-    const spy = createDispatchSpy(new SyntheticMockDispatcher());
-    const orchestrator = makeOrchestrator(spy);
-    await expect(
-      orchestrator.admitAndDispatch({
+  it.each([false, true])(
+    'redacts before dispatch and honors trace opt-in (%s)',
+    async (storePayloads) => {
+      const input = baseInput();
+      const source = 'Contact example@switchyard.test';
+      const mock = new SyntheticMockDispatcher();
+      const spy = createDispatchSpy({
+        async dispatch(request) {
+          expect(request.payload?.messages[0]?.content).toBe('Contact ***********************');
+          expect(Boolean(request.captureResponseText)).toBe(storePayloads);
+          request.captureResponseText?.('example@');
+          request.captureResponseText?.('switchyard.test');
+          return mock.dispatch(request);
+        },
+      });
+      const result = await makeOrchestrator(spy).admitAndDispatch({
         ...input,
+        rawBody: {
+          model: MOCK_DETERMINISTIC_MODEL.modelId,
+          messages: [{ role: 'user', content: source }],
+          pii_redaction: false,
+        },
         principal: {
           ...input.principal,
-          keyPolicy: { ...input.principal.keyPolicy, piiRedactionEnabled: true },
+          keyPolicy: { ...input.principal.keyPolicy, piiRedactionEnabled: true, storePayloads },
         },
-      }),
-    ).rejects.toMatchObject({ code: 'PII_REDACTION_UNAVAILABLE' });
-    expect(spy.calls).toHaveLength(0);
-  });
+      });
+      expect(result.attemptResult.outcome).toBe('completed');
+      expect(result.logicalRequest.piiRedactedCount).toBe(1);
+      expect(spy.calls).toHaveLength(1);
+      const { rows } = await ownerPool.query(
+        `SELECT request_body, response_text, truncated,
+         expires_at BETWEEN clock_timestamp() + interval '167 hours'
+                         AND clock_timestamp() + interval '168 hours' AS retained
+       FROM public.trace_payloads WHERE request_id = $1`,
+        [result.requestId],
+      );
+      if (storePayloads) {
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          response_text: '***********************',
+          truncated: false,
+          retained: true,
+        });
+        expect(JSON.stringify(rows)).not.toContain('switchyard.test');
+      } else {
+        expect(rows).toEqual([]);
+      }
+    },
+  );
 
   it('6. Duplicate attempt finalization is idempotent & logical request terminal conflict throws', async () => {
     const spy = createDispatchSpy(new SyntheticMockDispatcher());
@@ -462,6 +498,56 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
         errorCode: 'CONFLICT',
       }),
     ).rejects.toThrowError(LogicalRequestTerminalConflictError);
+  });
+
+  it('aborts an oversized provider reply and stages estimated settlement', async () => {
+    const source = new SyntheticMockDispatcher();
+    const app = fastify();
+    const input = baseInput();
+    app.addHook('onRequest', async (request) => {
+      request.principal = input.principal;
+    });
+    let attemptId: string | undefined;
+    let signal: AbortSignal | undefined;
+    registerPrivateChatRoute(
+      app,
+      makeOrchestrator(source),
+      async (request) => {
+        attemptId = request.attemptId;
+        signal = request.signal;
+        return {
+          attempt: await source.dispatch(request),
+          contentType: 'application/json',
+          bytes: (async function* () {
+            yield new Uint8Array(MAX_JSON_REPLY_BYTES + 1);
+          })(),
+        };
+      },
+      'http://127.0.0.1:3000',
+    );
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/v1/chat/completions',
+        payload: input.rawBody as Record<string, unknown>,
+      });
+      expect(response.statusCode).toBe(502);
+      expect(signal?.aborted).toBe(true);
+      const keys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+      const pending = await redis.hget(keys.pendingSettle, attemptId!);
+      const { rows } = await ownerPool.query<{ estimate: string }>(
+        'SELECT estimated_cost_microdollars::text AS estimate FROM public.provider_attempts WHERE attempt_id = $1',
+        [attemptId],
+      );
+      const metadata: unknown = JSON.parse(pending!);
+      expect(metadata).toMatchObject({
+        ledgerOutcome: 'pre_token_error',
+        effectiveCost: rows[0]?.estimate,
+      });
+      expect(metadata).not.toHaveProperty('actualCost');
+    } finally {
+      await app.close();
+    }
   });
 
   it('runs both HTTP response modes through durable reservation and pending settlement', async () => {

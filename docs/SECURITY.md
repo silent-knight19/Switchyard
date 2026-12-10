@@ -773,3 +773,34 @@ An existing canonical email is looked up through the restricted pre-tenant funct
 - The CLI is a local-development tool. It is not authenticated over HTTP, is not a multi-user provisioning API, and must not be packaged as a production administration endpoint.
 - Re-running does not rotate the administrator password; password rotation uses the normal authenticated flows and must not be inferred from a repeat `ALREADY_PRESENT`.
 - Operator discipline remains part of the boundary for the `compose` target: the fixed `postgres` hostname and `gateway_app` role prevent accidental remote targets, but DNS/host override control of the developer workstation is out of scope for an application-level CLI.
+
+### Phase 3.3 Gateway payload privacy and provider transport
+
+The virtual-key policy or a request with `pii_redaction: true` enables masking before dispatch.
+A request cannot override mandatory masking. The Gateway masks message text and optional message
+names and records the replacement count. The supported fixtures include ASCII email addresses
+such as `alix+label@example.test`, formatted North American numbers such as `+1 (415) 555-0123`,
+13–19 digit card-like strings with spaces or dashes, and recognizable `sk-`, `sk-proj-`, and
+`AIza` key shapes. These regexes can mask ordinary identifiers or miss obfuscated addresses,
+international phone formats, non-ASCII text, split values across messages, and unsupported
+credential formats. Card-like values are matched by shape without a checksum.
+
+When `store_payloads=false`, admission creates no trace payload capture or trace row. This
+dispatch path has no response cache. When enabled, the tenant-scoped trace stores the prepared
+request and successful response text with an expiry 168 hours after insertion. The combined
+capture cap is 256 KiB of serialized request and UTF-8 response text. Over-cap requests are omitted
+and over-cap responses are truncated on a code-point boundary. If a redaction-enabled capture is
+truncated, response text is omitted to avoid retaining a partial sensitive match. Expiry is
+retention metadata. Physical deletion is handled separately from the capture path. Failed replies
+contribute no response text. Chat failures log fixed codes and omit raw messages and headers.
+
+The HTTPS transport pins the destination to `https://api.openai.com/v1/chat/completions`.
+It requires a model ID from the adapter's trusted capability set and sends only transport-owned
+headers. It rejects redirects and exposes only validated media type and body bytes. TLS
+certificate verification is mandatory. Defaults are eight active requests with immediate
+rejection at capacity, a 16 KiB response-header limit, 2 seconds to connect, 5 seconds to receive
+headers, and 15 seconds total. The Gateway transport additionally allows 8 seconds for first
+content and 5 seconds per pending body read. The inactivity clock runs while reading upstream
+so downstream backpressure does not count as provider inactivity. Protocol parsers enforce
+separate SSE and JSON limits. The HTTPS transport is available for the future provider adapter.
+The current chat route stays opt-in, synthetic, and loopback-only.

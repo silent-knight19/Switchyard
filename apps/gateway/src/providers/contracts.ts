@@ -1,3 +1,4 @@
+import type { ValidatedDispatchRequest } from '../policies/request-validation.js';
 import type { NormalizedProviderReply, ProviderStreamEvent } from '@switchyard/shared';
 
 /** Shared reply contract for adapters that can produce both streaming and JSON responses. */
@@ -41,6 +42,8 @@ export interface ProviderDispatchRequest {
   provider: string;
   model: string;
   hardDeadlineAt: Date;
+  readonly payload?: ValidatedDispatchRequest;
+  readonly captureResponseText?: (text: string) => void;
   signal?: AbortSignal;
 }
 

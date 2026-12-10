@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { request as httpRequest, type ServerResponse } from 'node:http';
 import fastify from 'fastify';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { upstreamLimits } from '../providers/https-transport.js';
 import {
   mockResponseSource,
   registerPrivateChatRoute,
@@ -33,8 +34,11 @@ const success: NormalizedAttemptResult = {
   errorCode: null,
 };
 
-function fixture(open: OpenSyntheticResponse = mockResponseSource(new SyntheticMockDispatcher())) {
-  const app = fastify();
+function fixture(
+  open: OpenSyntheticResponse = mockResponseSource(new SyntheticMockDispatcher()),
+  log?: (message: string) => void,
+) {
+  const app = fastify({ logger: log ? { stream: { write: log } } : false });
   const finalized: NormalizedAttemptResult[] = [];
   app.addHook('onRequest', async (request) => {
     request.principal = {
@@ -93,6 +97,77 @@ describe('Phase 3.2 Fastify transport', () => {
           choices: [{ message: { role: 'assistant', content: 'Synthetic completion' } }],
         });
       }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each([false, true])(
+    'aborts at the first-token or inactivity limit (headers=%s)',
+    async (headers) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let notifyStarted!: (signal: AbortSignal) => void;
+      const waitStarted = new Promise<AbortSignal>((resolve) => {
+        notifyStarted = resolve;
+      });
+      const { app, finalized } = fixture(async (request) => {
+        if (!headers) {
+          notifyStarted(request.signal!);
+          return new Promise(() => {});
+        }
+        return {
+          attempt: success,
+          contentType: 'text/event-stream',
+          bytes: (async function* () {
+            notifyStarted(request.signal!);
+            await new Promise(() => {});
+            yield encode(frame);
+          })(),
+        };
+      });
+      try {
+        const response = Promise.resolve(
+          app.inject({
+            method: 'POST',
+            url: '/v1/chat/completions',
+            payload: { ...body, stream: true },
+          }),
+        );
+        const signal = await waitStarted;
+        await vi.advanceTimersByTimeAsync(
+          headers ? upstreamLimits.idleMs : upstreamLimits.firstTokenMs,
+        );
+        expect((await response).statusCode).toBe(504);
+        expect(signal.aborted).toBe(true);
+        expect(finalized).toHaveLength(1);
+        expect(finalized[0]).toMatchObject({
+          outcome: 'pre_token_timeout',
+          actualCostMicrodollars: null,
+          errorCode: 'UPSTREAM_TIMEOUT',
+        });
+      } finally {
+        vi.useRealTimers();
+        await app.close();
+      }
+    },
+  );
+
+  it('returns a fixed error for invalid JSON and marks the response no-store', async () => {
+    const entries: string[] = [];
+    const { app, finalized } = fixture(undefined, (message) => entries.push(message));
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/v1/chat/completions',
+        headers: { 'content-type': 'application/json' },
+        payload: 'private-input-sentinel',
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ error: { code: 'INVALID_REQUEST' } });
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(finalized).toEqual([]);
+      expect(entries.join('')).toContain('INVALID_REQUEST');
+      expect(entries.join('')).not.toContain('private-input-sentinel');
     } finally {
       await app.close();
     }
