@@ -13,6 +13,7 @@ import {
   type AttemptPersistenceResult,
 } from './persistence-worker.js';
 import { recoverTimedOutAttempts } from './timeout-recovery.js';
+import { runTraceRetentionSweep } from './trace-retention.js';
 import type { WorkerContext } from './worker.js';
 
 export async function startLedgerRuntime({
@@ -87,6 +88,9 @@ export async function startLedgerRuntime({
     }
     metrics.recordPendingSettlementAgeMs(oldestPendingAgeMs);
     if (!abort.signal.aborted) await recoverTimedOutAttempts(pgPool, redis, { orgId });
+    if (!abort.signal.aborted) {
+      await runTraceRetentionSweep({ pool: pgPool, orgIds: [orgId], maxBatchesPerOrg: 1 });
+    }
   }
 
   async function close(force: boolean, maintenance?: Promise<void>) {

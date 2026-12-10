@@ -30,6 +30,13 @@ describe('SW-4.5.1: Playground chat completion route', () => {
     });
     expect(r2.statusCode).toBe(400);
 
+    const unavailable = await app.inject({
+      method: 'POST',
+      url: '/api/playground/chat/completions',
+      payload: { model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }] },
+    });
+    expect(unavailable.statusCode).toBe(503);
+
     await app.close();
   });
 
@@ -46,7 +53,9 @@ describe('SW-4.5.1: Playground chat completion route', () => {
 
     const handler = vi.fn(async ({ request, signal }, reply) => {
       expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
       if (request.stream) {
+        reply.hijack();
         reply.raw.writeHead(200, { 'content-type': 'text/event-stream' });
         reply.raw.write('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n');
         reply.raw.write('data: [DONE]\n\n');
