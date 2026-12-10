@@ -10,6 +10,7 @@ import type { LifecycleCoordinator } from './lifecycle/state.js';
 import { registerHealthRoutes } from './routes/health.js';
 import { registerVirtualKeyRoutes } from './routes/virtual-keys.js';
 import { registerProviderKeyRoutes } from './routes/provider-keys.js';
+import { registerObservabilityRoutes } from './routes/observability.js';
 import { getSafeRouteIdentifier } from './logging/serializers.js';
 import { SessionService } from './auth/session.js';
 import { installAuthorizationBoundary } from './auth/authorization.js';
@@ -104,6 +105,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
   await registerHealthRoutes(app, { postgres, redis, lifecycle });
   await registerVirtualKeyRoutes(app, { pool: postgres.pool });
   await registerProviderKeyRoutes(app, { pool: postgres.pool, vault });
+  await registerObservabilityRoutes(app, { pool: postgres.pool });
 
   return app;
 }
