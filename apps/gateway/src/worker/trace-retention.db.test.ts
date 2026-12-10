@@ -86,7 +86,17 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
          ($1, $4, $5, $7, 1, 'gpt-4o', '2026-12', 'completed', 'openai', 'gpt-4o', 1, 'miss', 200, 2, $8, $8, $8, $8),
          ($2, $4, $5, $7, 1, 'gpt-4o', '2026-12', 'completed', 'openai', 'gpt-4o', 0, 'miss', 200, 0, $9, $9, $9, $9),
          ($3, $4, $6, $7, 1, 'gpt-4o', '2026-12', 'completed', 'openai', 'gpt-4o', 0, 'miss', 200, 0, $9, $9, $9, $9)`,
-      [REQ_EXPIRED, REQ_ACTIVE, REQ_OMITTED, ORG_A, VK_STORE, VK_NO_STORE, GATEWAY_INSTANCE_ID, oldDate, recentDate],
+      [
+        REQ_EXPIRED,
+        REQ_ACTIVE,
+        REQ_OMITTED,
+        ORG_A,
+        VK_STORE,
+        VK_NO_STORE,
+        GATEWAY_INSTANCE_ID,
+        oldDate,
+        recentDate,
+      ],
     );
 
     await ownerPool.query(
@@ -136,7 +146,10 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
     expect(secondSweep.deletedCount).toBe(0);
 
     // Financial records preserved
-    const attRes = await ownerPool.query(`SELECT attempt_id FROM provider_attempts WHERE attempt_id = $1`, [ATT_EXPIRED]);
+    const attRes = await ownerPool.query(
+      `SELECT attempt_id FROM provider_attempts WHERE attempt_id = $1`,
+      [ATT_EXPIRED],
+    );
     expect(attRes.rows.length).toBe(1);
   });
 
