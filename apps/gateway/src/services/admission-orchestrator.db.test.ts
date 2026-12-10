@@ -1,3 +1,4 @@
+import { ProviderCircuitBreaker } from '../providers/circuit-breaker.js';
 import { resolve } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { loopbackMockResponseSource } from '../providers/loopback-mock.js';
@@ -13,7 +14,7 @@ import { registerPrivateChatRoute } from '../proxy/chat-transport.js';
 import { MAX_JSON_REPLY_BYTES } from '../proxy/response-transport.js';
 import crypto from 'node:crypto';
 import Redis from 'ioredis';
-import { MOCK_DETERMINISTIC_MODEL } from '@switchyard/shared';
+import { MOCK_DETERMINISTIC_MODEL, MOCK_FALLBACK_MODEL } from '@switchyard/shared';
 import {
   startDisposableRedis,
   type DisposableRedisCluster,
@@ -152,6 +153,8 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
     const orgGenKeys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
 
     await redis.del(
+      `provider-circuit:${ORG_A}:mock`,
+      `provider-circuit:${ORG_A}:mock:probe`,
       GLOBAL_ADMISSION_GATE_KEY,
       GLOBAL_ADMISSION_GENERATION_KEY,
       orgCtrl.budgetGate,
@@ -195,6 +198,7 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
   function makeOrchestrator(
     dispatcher: ConstructorParameters<typeof AdmissionOrchestrator>[2],
     pool = appPool,
+    mockFallbackEnabled = false,
   ) {
     return new AdmissionOrchestrator(pool, redis, dispatcher, {
       gatewayInstanceId: GATEWAY_INSTANCE_ID,
@@ -204,6 +208,7 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
         getFencedReason: () => (fenced ? 'fixture fence' : null),
         registerActiveStream: () => () => {},
       },
+      mockFallbackEnabled,
       concurrencyLimits: { global: 20, org: 10, provider: 10 },
     });
   }
@@ -564,6 +569,154 @@ describe('SW-2.6 AdmissionOrchestrator PG + Redis integration', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it.each([false, true])(
+    'reserves fallback independently and enforces the remaining budget (%s)',
+    async (deny) => {
+      const initial = baseInput();
+      const input = {
+        ...initial,
+        principal: {
+          ...initial.principal,
+          keyPolicy: {
+            ...initial.principal.keyPolicy,
+            allowedModels: [MOCK_DETERMINISTIC_MODEL.modelId, MOCK_FALLBACK_MODEL.modelId],
+          },
+        },
+      };
+      const primary = new SyntheticMockDispatcher({ defaultScenario: 'timeout' });
+      const fallback = new SyntheticMockDispatcher({ actualCostMicrodollars: 250n });
+      let primarySignal: AbortSignal | undefined;
+      const spy = createDispatchSpy({
+        async dispatch(request) {
+          if (request.model === MOCK_DETERMINISTIC_MODEL.modelId) {
+            primarySignal = request.signal;
+            if (deny) {
+              const keys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+              // Simulate settled spend rising after the primary reserves.
+              await redis.set(keys.settledSpend, '9400');
+            }
+            return {
+              ...(await primary.dispatch(request)),
+              actualCostMicrodollars: null,
+              tokensOut: null,
+            };
+          }
+          expect(primarySignal?.aborted).toBe(true);
+          const { rows } = await ownerPool.query(
+            'SELECT status, attempt_number FROM public.provider_attempts WHERE attempt_id = $1',
+            [request.attemptId],
+          );
+          expect(rows).toEqual([{ status: 'reserved', attempt_number: 2 }]);
+          return fallback.dispatch(request);
+        },
+      });
+      const orchestrator = makeOrchestrator(spy, appPool, true);
+      if (deny) {
+        await expect(orchestrator.admitAndDispatch(input)).rejects.toMatchObject({
+          code: 'BUDGET_EXCEEDED',
+        });
+        expect(spy.calls).toHaveLength(1);
+      } else {
+        const result = await orchestrator.admitAndDispatch(input);
+        expect(result.logicalRequest).toMatchObject({
+          attemptCount: 2,
+          finalModel: MOCK_FALLBACK_MODEL.modelId,
+        });
+        expect(spy.calls).toHaveLength(2);
+      }
+      const { requestId, attemptId } = spy.calls[0]!.request;
+      const keys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+      const primaryPending = decodeCompletion((await redis.hget(keys.pendingSettle, attemptId))!);
+      expect(primaryPending?.ledgerOutcome).toBe('pre_token_timeout');
+      expect(primaryPending?.actualCost).toBeUndefined();
+      const { rows } = await ownerPool.query(
+        'SELECT attempt_number FROM public.provider_attempts WHERE request_id = $1 ORDER BY attempt_number',
+        [requestId],
+      );
+      expect(rows).toEqual(
+        deny ? [{ attempt_number: 1 }] : [{ attempt_number: 1 }, { attempt_number: 2 }],
+      );
+    },
+  );
+
+  it('retains estimated cost and skips a compatible fallback after content', async () => {
+    const initial = baseInput();
+    const mock = new SyntheticMockDispatcher();
+    const spy = createDispatchSpy({
+      async dispatch(request) {
+        return {
+          ...(await mock.dispatch(request)),
+          outcome: 'mid_stream_error',
+          retryableUpstream: true,
+          actualCostMicrodollars: null,
+          tokensOut: null,
+        };
+      },
+    });
+    const result = await makeOrchestrator(spy, appPool, true).admitAndDispatch({
+      ...initial,
+      principal: {
+        ...initial.principal,
+        keyPolicy: {
+          ...initial.principal.keyPolicy,
+          allowedModels: [MOCK_DETERMINISTIC_MODEL.modelId, MOCK_FALLBACK_MODEL.modelId],
+        },
+      },
+    });
+    expect(spy.calls).toHaveLength(1);
+    expect(result.logicalRequest).toMatchObject({ attemptCount: 1, status: 'failed' });
+    const keys = orgPeriodGenerationKeys(ORG_A, billingPeriod, orgGen);
+    expect(
+      decodeCompletion((await redis.hget(keys.pendingSettle, result.attemptId))!),
+    ).toMatchObject({
+      ledgerOutcome: 'mid_stream_error',
+    });
+  });
+
+  it('handles half-open probe races and Retry-After without tripping on caller errors', async () => {
+    const primary = new SyntheticMockDispatcher({ defaultScenario: 'timeout' });
+    const now = new Date();
+    const attempt = await primary.dispatch({
+      attemptId: 'fixture',
+      orgId: ORG_A,
+      requestId: 'fixture',
+      provider: 'mock',
+      model: MOCK_DETERMINISTIC_MODEL.modelId,
+      hardDeadlineAt: new Date(now.getTime() + 1000),
+    });
+    const breaker = new ProviderCircuitBreaker(redis);
+    const recordCallerError = await breaker.acquire(ORG_A, 'mock');
+    await recordCallerError({
+      ...attempt,
+      outcome: 'pre_token_error',
+      httpStatus: 400,
+      retryableUpstream: false,
+    });
+    const record429 = await breaker.acquire(ORG_A, 'mock');
+    await record429({
+      ...attempt,
+      outcome: 'pre_token_error',
+      httpStatus: 429,
+      retryAfterMs: 60_000,
+    });
+    const key = `provider-circuit:${ORG_A}:mock`;
+    expect(Number(await redis.hget(key, 'openUntil'))).toBeGreaterThan(now.getTime() + 59_000);
+    await expect(breaker.acquire(ORG_A, 'mock')).rejects.toMatchObject({
+      code: 'PROVIDER_CIRCUIT_OPEN',
+    });
+    await breaker.acquire('fixture-other-tenant', 'mock');
+    await redis.hset(key, 'openUntil', '1');
+    const results = await Promise.allSettled([
+      breaker.acquire(ORG_A, 'mock'),
+      breaker.acquire(ORG_A, 'mock'),
+    ]);
+    expect(results.filter((entry) => entry.status === 'rejected')).toHaveLength(1);
+    const probe = results.find((entry) => entry.status === 'fulfilled');
+    expect(probe?.status).toBe('fulfilled');
+    await probe?.value({ ...attempt, outcome: 'completed' });
+    expect(await redis.exists(key)).toBe(0);
   });
 
   it('authenticates a real key, settles both HTTP modes once, and denies budget, rate and revoked keys', async () => {

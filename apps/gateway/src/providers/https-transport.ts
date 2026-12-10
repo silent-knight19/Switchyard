@@ -24,10 +24,19 @@ export class UpstreamTransportError extends Error {
   constructor(
     readonly code: UpstreamFailure,
     readonly httpStatus?: number,
+    readonly retryAfterMs?: number,
+    readonly retryableNetworkError = false,
   ) {
     super(code);
     this.name = 'UpstreamTransportError';
   }
+}
+
+export function parseRetryAfter(value: string | null | undefined): number | undefined {
+  if (!value) return undefined;
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  if (!Number.isFinite(delay)) return undefined;
+  return Math.min(86_400_000, Math.max(0, delay));
 }
 
 /** Fixed destination for the future OpenAI adapter. Only validated catalog IDs belong here. */
@@ -66,8 +75,15 @@ export function createOpenAiTransport(
     const contentType = payload.stream ? 'text/event-stream' : 'application/json';
     const timeout = () => new DOMException('Upstream deadline exceeded', 'TimeoutError');
     const rejected = () => new UpstreamTransportError('UPSTREAM_REJECTED');
-    const networkError = () =>
-      signal.aborted && signal.reason instanceof Error ? signal.reason : rejected();
+    const networkError = (error?: NodeJS.ErrnoException) => {
+      if (signal.aborted && signal.reason instanceof Error) return signal.reason;
+      return new UpstreamTransportError(
+        'UPSTREAM_REJECTED',
+        undefined,
+        undefined,
+        error?.code === 'ECONNRESET' || error?.code === 'ECONNREFUSED',
+      );
+    };
 
     return new Promise((resolve, reject) => {
       // Node HTTPS does not follow redirects. No request-controlled origin, path or headers.
@@ -107,13 +123,13 @@ export function createOpenAiTransport(
         clearTimeout(headerTimer);
         active--;
       });
-      outgoing.on('error', () => {
-        fail(networkError());
+      outgoing.on('error', (error: NodeJS.ErrnoException) => {
+        fail(networkError(error));
       });
       outgoing.once('response', (response: IncomingMessage) => {
         clearTimeout(connectTimer);
         clearTimeout(headerTimer);
-        response.on('error', () => fail(networkError()));
+        response.on('error', (error: NodeJS.ErrnoException) => fail(networkError(error)));
         const type = response.headers['content-type'];
         const encoding = response.headers['content-encoding'];
         if (
@@ -121,7 +137,13 @@ export function createOpenAiTransport(
           type?.split(';', 1)[0]?.trim().toLowerCase() !== contentType ||
           (encoding !== undefined && encoding !== 'identity')
         ) {
-          fail(new UpstreamTransportError('UPSTREAM_REJECTED', response.statusCode));
+          fail(
+            new UpstreamTransportError(
+              'UPSTREAM_REJECTED',
+              response.statusCode,
+              parseRetryAfter(response.headers['retry-after']),
+            ),
+          );
           response.destroy();
           return;
         }

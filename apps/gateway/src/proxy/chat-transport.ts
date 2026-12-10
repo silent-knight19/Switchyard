@@ -138,7 +138,6 @@ export function registerPrivateChatRoute(
 
       const wantsStream = (request.body as { stream?: unknown } | null)?.stream === true;
       const client = new AbortController();
-      const upstream = new AbortController();
       const deadline = AbortSignal.timeout(REQUEST_DEADLINE_MS);
       const requestSignal = AbortSignal.any([client.signal, shutdown.signal, deadline]);
       const onClose = () => {
@@ -190,6 +189,9 @@ export function registerPrivateChatRoute(
           {
             async dispatch(dispatchRequest) {
               model = dispatchRequest.model;
+              finalUsage = undefined;
+              json = undefined;
+              const upstream = new AbortController();
               const started = performance.now();
               let sawContent = false;
               const parent = dispatchRequest.signal ?? requestSignal;
@@ -221,8 +223,11 @@ export function registerPrivateChatRoute(
                       sawContent = true;
                       dispatchRequest.captureResponseText?.(event.text);
                     }
-                    await writeEvent(event, bodySignal);
+                    if (event.kind !== 'error' || sawContent) await writeEvent(event, bodySignal);
                   });
+                  if (!succeeded && sawContent) {
+                    return { ...body.attempt, outcome: 'mid_stream_error' };
+                  }
                   if (succeeded !== (body.attempt.outcome === 'completed'))
                     throw new Error('Mismatched provider completion');
                 } else {
@@ -250,7 +255,27 @@ export function registerPrivateChatRoute(
                 const undispatched = error instanceof ProviderCredentialUnavailable;
                 const providerStatus =
                   error instanceof UpstreamTransportError ? error.httpStatus : undefined;
+                const cause: unknown = error instanceof Error ? error.cause : undefined;
+                const code =
+                  cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+                const retryableUpstream =
+                  !client.signal.aborted &&
+                  !shutdown.signal.aborted &&
+                  (timedOut ||
+                    providerStatus === 429 ||
+                    providerStatus === 500 ||
+                    providerStatus === 502 ||
+                    providerStatus === 503 ||
+                    providerStatus === 504 ||
+                    code === 'ECONNREFUSED' ||
+                    code === 'ECONNRESET' ||
+                    code === 'UND_ERR_SOCKET' ||
+                    (error instanceof UpstreamTransportError && error.retryableNetworkError));
+                const retryAfterMs =
+                  error instanceof UpstreamTransportError ? error.retryAfterMs : undefined;
                 return {
+                  retryableUpstream,
+                  ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
                   outcome: client.signal.aborted
                     ? 'client_aborted'
                     : shutdown.signal.aborted || (parent.aborted && !timedOut)
@@ -329,7 +354,6 @@ export function registerPrivateChatRoute(
           ...(json.usage ? { usage: usageFields(json.usage) } : {}),
         });
       } catch (error) {
-        upstream.abort();
         if (client.signal.aborted || reply.raw.destroyed) return;
         if (hijacked) {
           if (requestSignal.aborted) {

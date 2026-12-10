@@ -81,6 +81,7 @@ export const rawEnvSchema = z
     TLS_VERIFY: strictBoolean.default(true),
     OPENAI_PROVIDER_ENABLED: strictBoolean.optional(),
     MOCK_PROVIDER_ENABLED: strictBoolean.default(false),
+    MOCK_FALLBACK_ENABLED: strictBoolean.optional(),
     MOCK_UPSTREAM_PORT: portNumber.optional(),
     DEMO_SEEDING_ENABLED: strictBoolean.default(false),
     BROWSER_ORIGIN: z.string().min(1).default('http://127.0.0.1:3000'),
