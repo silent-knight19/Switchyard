@@ -1,3 +1,4 @@
+import { guardLedgerWrite } from '../recovery/rebuild-lock.js';
 import { Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
@@ -130,6 +131,7 @@ export async function persistAttemptAndAck(
   assertSafePersistencePayload(payload);
 
   const effectiveCostMicrodollars = await withTenant(pgPool, payload.orgId, async (client) => {
+    await guardLedgerWrite(client);
     await client.query(
       'SELECT pg_advisory_xact_lock($1::int, $2::int)',
       deriveOrgPeriodAdvisoryLockKeys(payload.orgId, payload.billingPeriod),

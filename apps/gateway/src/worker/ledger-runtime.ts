@@ -1,3 +1,5 @@
+import { runGlobalStagedRebuild } from '../recovery/global-rebuild.js';
+import { AccountingMetricsRegistry } from '../recovery/metrics.js';
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -43,8 +45,16 @@ export async function startLedgerRuntime({
 
   const abort = new AbortController();
   let orgCursor: string | null = null;
+  const metrics = new AccountingMetricsRegistry();
 
   async function runMaintenance() {
+    const recovered = await runGlobalStagedRebuild({
+      pool: pgPool,
+      redis,
+      billingPeriod: new Date().toISOString().slice(0, 7),
+      metrics,
+    });
+    if (recovered) return;
     const organizations = await pgPool.query<{ org_id: string }>(
       'SELECT org_id FROM app_private.list_active_org_ids($1, 1)',
       [orgCursor],
@@ -61,6 +71,7 @@ export async function startLedgerRuntime({
         [orgId],
       ),
     );
+    let oldestPendingAgeMs = 0;
     for (const { billing_period: billingPeriod } of periods.rows) {
       let cursor = '0';
       do {
@@ -71,8 +82,10 @@ export async function startLedgerRuntime({
           cursor,
         });
         cursor = page.cursor;
+        oldestPendingAgeMs = Math.max(oldestPendingAgeMs, page.oldestPendingAgeMs);
       } while (cursor !== '0');
     }
+    metrics.recordPendingSettlementAgeMs(oldestPendingAgeMs);
     if (!abort.signal.aborted) await recoverTimedOutAttempts(pgPool, redis, { orgId });
   }
 

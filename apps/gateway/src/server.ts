@@ -1,3 +1,4 @@
+import { GatewayRecovery } from './recovery/gateway-recovery.js';
 import { randomUUID } from 'node:crypto';
 import { AdmissionOrchestrator } from './services/admission-orchestrator.js';
 import { SyntheticMockDispatcher } from './providers/synthetic-mock.js';
@@ -46,6 +47,7 @@ export interface RunningGatewayServerContext extends GatewayServerContext {
   gatewayEpoch: bigint;
   redisGeneration: string;
   syntheticAdmission?: AdmissionOrchestrator;
+  recovery: GatewayRecovery;
   fencing: HeartbeatFencingManager;
 }
 
@@ -183,6 +185,7 @@ export async function startServer(
 
   let session: StartupSession;
   let redisGeneration: string;
+  let recovery: GatewayRecovery;
   let syntheticAdmission: AdmissionOrchestrator | undefined;
   let fencing: HeartbeatFencingManager;
   try {
@@ -220,6 +223,9 @@ export async function startServer(
       throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
     }
     redisGeneration = await beginGlobalRecovery(context.redis.redis, session.epoch);
+    const recoveryMonitor = new GatewayRecovery(context.redis.redis, session.epoch);
+    recovery = recoveryMonitor;
+    app.addHook('preClose', async () => recoveryMonitor.stop());
     if (lifecycle.isFenced()) {
       throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
     }
@@ -235,7 +241,7 @@ export async function startServer(
         maxRetriesPerRequest: 1,
       });
       persistenceQueue.on('error', () => app.log.warn('Attempt persistence queue unavailable'));
-      app.addHook('onClose', () => persistenceQueue.close());
+      app.addHook('onClose', () => persistenceQueue.disconnect());
       syntheticAdmission = new AdmissionOrchestrator(
         context.postgres.pool,
         context.redis.redis,
@@ -243,6 +249,7 @@ export async function startServer(
         {
           gatewayInstanceId: randomUUID(),
           gatewayEpoch: session.epoch,
+          recovery,
           fencing,
           concurrencyLimits: { global: 64, org: 16, provider: 64 },
           persistenceQueue,
@@ -279,6 +286,7 @@ export async function startServer(
     gatewayEpoch: session.epoch,
     redisGeneration,
     fencing,
+    recovery,
     ...(syntheticAdmission ? { syntheticAdmission } : {}),
   };
 }

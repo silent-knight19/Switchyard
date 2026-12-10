@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import type { RedisClient } from '../infrastructure/redis.js';
 import {
   type AdmissionGateState,
   GLOBAL_ADMISSION_GATE_KEY,
   GLOBAL_ADMISSION_GENERATION_KEY,
+  GLOBAL_REBUILD_REQUEST_KEY,
   RedisGateError,
 } from './keys.js';
 
@@ -98,6 +100,8 @@ export async function beginGlobalRecovery(redis: Redis, gatewayEpoch: bigint): P
     'recovering',
     GLOBAL_ADMISSION_GENERATION_KEY,
     generation,
+    GLOBAL_REBUILD_REQUEST_KEY,
+    randomUUID(),
   );
   return generation;
 }

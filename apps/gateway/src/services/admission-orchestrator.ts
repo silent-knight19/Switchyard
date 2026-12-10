@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
+import { persistDirectDurableCompletion } from '../recovery/global-rebuild.js';
+import type { GatewayRecovery } from '../recovery/gateway-recovery.js';
+import { RedisGateError } from '../redis/keys.js';
 import {
   enqueueAttemptPersistence,
   type createAttemptPersistenceQueue,
@@ -64,6 +67,7 @@ export interface AdmissionProcess {
     HeartbeatFencingManager,
     'isFenced' | 'getFencedReason' | 'registerActiveStream'
   >;
+  readonly recovery?: GatewayRecovery;
   readonly persistenceQueue?: ReturnType<typeof createAttemptPersistenceQueue>;
   readonly concurrencyLimits: Required<Omit<ConcurrencyLimits, 'virtualKey'>>;
 }
@@ -137,6 +141,7 @@ export class GatewayAttemptFinalizer implements AttemptFinalizer {
     redis: Redis,
     accountingContext: Pick<AccountingContext, 'orgGeneration' | 'globalGeneration'>,
     private readonly persistenceQueue?: ReturnType<typeof createAttemptPersistenceQueue>,
+    private readonly recovery?: GatewayRecovery,
   ) {
     this.pool = pool;
     this.redis = redis;
@@ -194,14 +199,23 @@ export class GatewayAttemptFinalizer implements AttemptFinalizer {
           ...(result.tokensOut !== null ? { outputTokens: result.tokensOut } : {}),
         },
       },
-    );
-    if (completed.status !== 'PENDING_SETTLE' && completed.status !== 'NOOP') {
-      throw new AdmissionRejectedError({
-        code: 'RECOVERY_REQUIRED',
-        message: 'Attempt completion could not be confirmed',
-        httpStatus: 503,
+    ).catch(() => null);
+    if (completed?.status !== 'PENDING_SETTLE' && completed?.status !== 'NOOP') {
+      this.recovery?.requestRecovery();
+      await persistDirectDurableCompletion({
+        pool: this.pool,
+        orgId: ownership.orgId,
+        billingPeriod: attempt.billing_period,
         attemptId: ownership.attemptId,
+        status: result.outcome === 'interrupted' ? 'interrupted' : 'settled',
+        outcome: result.outcome,
+        actualCostMicrodollars: actualCost,
+        ...(result.tokensIn === null ? {} : { tokensIn: result.tokensIn }),
+        ...(result.tokensOut === null ? {} : { tokensOut: result.tokensOut }),
+        ...(result.httpStatus === null ? {} : { httpStatus: result.httpStatus }),
+        durationMs: result.durationMs,
       });
+      return;
     }
     if (completed.status === 'PENDING_SETTLE' && this.persistenceQueue) {
       // If enqueue fails, the pending Redis completion remains available to maintenance.
@@ -243,6 +257,15 @@ export class AdmissionOrchestrator {
   }
 
   async admitAndDispatch(input: AdmitAndDispatchInput): Promise<AdmitAndDispatchResult> {
+    return this.processState.recovery
+      ? this.processState.recovery.track(
+          (signal) => this.dispatch({ ...input, signal }),
+          input.signal,
+        )
+      : this.dispatch(input);
+  }
+
+  private async dispatch(input: AdmitAndDispatchInput): Promise<AdmitAndDispatchResult> {
     const { principal } = input;
     const { orgId, keyId: virtualKeyId, keyPolicy } = principal;
     const { gatewayEpoch, gatewayInstanceId, fencing } = this.processState;
@@ -381,6 +404,9 @@ export class AdmissionOrchestrator {
       });
 
       if (reserveRes.status !== 'RESERVED') {
+        if (['RECOVERY_REQUIRED', 'INVALID_KEY_TYPE', 'FENCED'].includes(reserveRes.status)) {
+          this.processState.recovery?.requestRecovery();
+        }
         await finalizeLogicalRequest(this.pool, {
           requestId,
           orgId,
@@ -491,6 +517,7 @@ export class AdmissionOrchestrator {
         this.redis,
         { orgGeneration, globalGeneration: generation },
         this.processState.persistenceQueue,
+        this.processState.recovery,
       );
       const ownership: AttemptFinalizationOwnership = {
         attemptId,
@@ -549,7 +576,8 @@ export class AdmissionOrchestrator {
             errorCode: 'SYNTHETIC_DISPATCH_INTERRUPTED',
           };
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof RedisGateError) this.processState.recovery?.requestRecovery();
         attemptResult = {
           outcome: input.signal?.aborted ? 'client_aborted' : 'pre_token_error',
           httpStatus: input.signal?.aborted ? 499 : 503,

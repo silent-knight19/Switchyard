@@ -1,3 +1,4 @@
+import { guardLedgerWrite } from '../recovery/rebuild-lock.js';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
 import { withTenant } from '../db/tenant.js';
@@ -99,6 +100,7 @@ export async function applyCostAdjustment(
   }
 
   const committed = await withTenant(pgPool, input.orgId, async (client) => {
+    await guardLedgerWrite(client);
     const periodResult = await client.query<{ billing_period: string }>(
       'SELECT billing_period FROM public.provider_attempts WHERE attempt_id = $1 AND org_id = $2',
       [input.attemptId, input.orgId],
