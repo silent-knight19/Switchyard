@@ -1,159 +1,185 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { getOrgSettings } from '../lib/api-client';
 import type { AuthPrincipal } from '../lib/types';
 
-export type NavSection =
-  'overview' | 'playground' | 'traces' | 'virtual-keys' | 'provider-keys' | 'org-settings';
+export const NAV_GROUPS = [
+  {
+    title: 'Operations',
+    items: [
+      { id: 'overview', label: 'Overview' },
+      { id: 'traces', label: 'Request traces' },
+      { id: 'playground', label: 'Playground' },
+    ],
+  },
+  {
+    title: 'Workspace',
+    items: [
+      { id: 'virtual-keys', label: 'Virtual keys', adminOnly: true },
+      { id: 'provider-keys', label: 'Provider keys', adminOnly: true },
+      { id: 'org-settings', label: 'Settings', adminOnly: true },
+      { id: 'setup', label: 'Getting started' },
+    ],
+  },
+] as const;
 
-interface NavItem {
-  id: NavSection;
-  label: string;
-  adminOnly?: boolean;
+const sections = NAV_GROUPS.flatMap((group) => [...group.items]);
+export type NavSection = (typeof sections)[number]['id'];
+
+export function getSection(hash: string, role: AuthPrincipal['role']): NavSection {
+  const section = sections.find((item) => hash.split('?')[0] === `#${item.id}`);
+  if (!section || ('adminOnly' in section && role !== 'admin')) return 'overview';
+  return section.id;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'playground', label: 'Playground' },
-  { id: 'traces', label: 'Request Traces' },
-  { id: 'virtual-keys', label: 'Virtual Keys', adminOnly: true },
-  { id: 'provider-keys', label: 'Provider Keys', adminOnly: true },
-  { id: 'org-settings', label: 'Org Settings', adminOnly: true },
-];
-
-export interface AppShellProps {
-  principal: AuthPrincipal;
-  activeSection: NavSection;
-  onSelectSection: (section: NavSection) => void;
-  onLogout: () => Promise<void>;
-  children: React.ReactNode;
+export function Brand() {
+  return (
+    <div className="wordmark">
+      <span className="switch-mark" aria-hidden="true">
+        <i />
+      </span>
+      Switchyard
+    </div>
+  );
 }
 
 export function AppShell({
   principal,
   activeSection,
-  onSelectSection,
   onLogout,
   children,
-}: AppShellProps) {
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+}: {
+  principal: AuthPrincipal;
+  activeSection: NavSection;
+  onLogout: () => Promise<void>;
+  children: React.ReactNode;
+}) {
+  const mobile = useRef<HTMLDialogElement>(null);
   const [loggingOut, setLoggingOut] = useState(false);
-
-  const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || principal.role === 'admin');
-
+  const [logoutError, setLogoutError] = useState(false);
+  const current = sections.find((item) => item.id === activeSection);
+  const [orgName, setOrgName] = useState(principal.orgName);
+  const org = orgName || 'Workspace';
   useEffect(() => {
-    if (!mobileNavOpen) return;
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        setMobileNavOpen(false);
-      }
+    let active = true;
+    setOrgName(principal.orgName);
+    if (!principal.orgName) {
+      void getOrgSettings()
+        .then(({ name }) => {
+          if (active) setOrgName(name);
+        })
+        .catch(() => {});
     }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mobileNavOpen]);
-
-  async function handleLogoutClick() {
-    setLoggingOut(true);
-    try {
-      await onLogout();
-    } finally {
-      setLoggingOut(false);
-    }
-  }
+    return () => {
+      active = false;
+    };
+  }, [principal.orgId, principal.orgName]);
+  const nav = (
+    <nav className="sidebar-nav" aria-label="Workspace">
+      {NAV_GROUPS.map((group) => (
+        <div key={group.title} className="nav-group">
+          <h2>{group.title}</h2>
+          {group.items
+            .filter((item) => !('adminOnly' in item) || principal.role === 'admin')
+            .map((item) => (
+              <a
+                key={item.id}
+                href={`#${item.id}`}
+                aria-current={item.id === activeSection ? 'page' : undefined}
+                onClick={() => mobile.current?.close()}
+              >
+                {item.label}
+              </a>
+            ))}
+        </div>
+      ))}
+    </nav>
+  );
 
   return (
     <div className="shell">
-      <a href="#main-content" className="skip-link">
-        Skip to main content
-      </a>
-
-      <aside
-        id="sidebar-nav"
-        className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}
-        aria-label="Primary navigation"
+      <a
+        href="#main-content"
+        className="skip-link"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
       >
-        <div className="sidebar-header">
-          <span className="brand-mark" aria-hidden="true">
-            SY
+        Skip to content
+      </a>
+      <aside className="sidebar">
+        <Brand />
+        {nav}
+        <div className="rail-footer">
+          <span className="rail-signal" aria-hidden="true" />
+          <span>
+            {org}
+            <small>{principal.role === 'admin' ? 'Administrator' : 'Member'}</small>
           </span>
-          <span className="brand-name">Switchyard</span>
-        </div>
-
-        <nav className="sidebar-nav">
-          <ul className="nav-list" role="list">
-            {visibleNavItems.map((item) => {
-              const isActive = activeSection === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    className={`nav-item ${isActive ? 'nav-item-active' : ''}`}
-                    aria-current={isActive ? 'page' : undefined}
-                    onClick={() => {
-                      onSelectSection(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="org-chip">
-            <span className="org-chip-label">Organization</span>
-            <span className="org-chip-value" title={principal.orgId}>
-              {principal.orgName ?? principal.orgId}
-            </span>
-          </div>
         </div>
       </aside>
-
-      {mobileNavOpen ? (
-        <div
-          className="sidebar-backdrop"
-          aria-hidden="true"
-          onClick={() => setMobileNavOpen(false)}
-        />
-      ) : null}
-
+      <dialog
+        ref={mobile}
+        className="mobile-nav"
+        aria-label="Workspace navigation"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) mobile.current?.close();
+        }}
+      >
+        <div className="drawer-head">
+          <Brand />
+          <button type="button" className="btn btn-ghost" onClick={() => mobile.current?.close()}>
+            Close
+          </button>
+        </div>
+        {nav}
+      </dialog>
       <div className="shell-main">
         <header className="topbar">
-          <div className="topbar-left">
+          <div className="breadcrumb">
             <button
               type="button"
-              className="btn btn-ghost mobile-menu-btn"
-              aria-label="Toggle navigation menu"
-              aria-expanded={mobileNavOpen}
-              aria-controls="sidebar-nav"
-              onClick={() => setMobileNavOpen((prev) => !prev)}
+              className="btn btn-secondary mobile-menu"
+              onClick={() => mobile.current?.showModal()}
             >
               Menu
             </button>
-            <div className="topbar-org">
-              <span className="topbar-org-name">{principal.orgName ?? principal.orgId}</span>
-              <span className="role-badge">{principal.role}</span>
-            </div>
+            <span className="breadcrumb-org" title={org}>
+              {org}
+            </span>
+            <span aria-hidden="true">/</span>
+            <strong>{current?.label}</strong>
           </div>
-
-          <div className="topbar-right">
-            <span className="account-email">{principal.email}</span>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={handleLogoutClick}
-              disabled={loggingOut}
-            >
-              {loggingOut ? 'Signing out…' : 'Sign out'}
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={loggingOut}
+            onClick={async () => {
+              setLoggingOut(true);
+              setLogoutError(false);
+              try {
+                await onLogout();
+              } catch {
+                setLogoutError(true);
+              } finally {
+                setLoggingOut(false);
+              }
+            }}
+          >
+            {loggingOut ? 'Signing out…' : 'Sign out'}
+          </button>
         </header>
-
         <main id="main-content" className="content-area" tabIndex={-1}>
-          {children}
+          {logoutError && (
+            <p className="alert alert-error" role="alert">
+              Could not sign out. Try again.
+            </p>
+          )}
+          <div className="workspace-view" key={activeSection}>
+            {children}
+          </div>
         </main>
       </div>
     </div>

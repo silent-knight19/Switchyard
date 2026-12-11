@@ -38,12 +38,17 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
     setCsrfToken('csrf-43');
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ keys: [] }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 }),
+      )
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            key: { id: 'k-1', label: 'prod', keyHint: 'sy_...1234', status: 'active' },
-            plaintextKey: 'fixture-only',
+            id: 'k-1',
+            name: 'prod',
+            keyPrefix: 'sy_1234',
+            revokedAt: null,
+            rawKey: 'fixture-only',
           }),
           { status: 201 },
         ),
@@ -53,19 +58,25 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
 
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    expect(await listVirtualKeys()).toEqual([]);
-    const created = await createVirtualKey({ label: 'prod' });
-    expect(created.plaintextKey).toBe('fixture-only');
+    expect((await listVirtualKeys()).items).toEqual([]);
+    const created = await createVirtualKey('prod');
+    expect(created.rawKey).toBe('fixture-only');
 
     await updateVirtualKeyPolicy('k-1', {
-      modelAllowlist: ['gpt-4o'],
+      allowedModels: ['gpt-4o'],
       rpmLimit: 60,
       tpmLimit: 100000,
-      maxConcurrentStreams: 5,
-      privacyPolicy: 'redact_pii',
-      cacheEnabled: false,
+      concurrentStreamLimit: 5,
+      piiRedactionEnabled: true,
+      storePayloads: false,
+      exactCacheEnabled: false,
+      semanticCacheEnabled: false,
     });
     await revokeVirtualKey('k-1');
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual({ name: 'prod' });
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toHaveProperty('allowedModels', [
+      'gpt-4o',
+    ]);
 
     for (const idx of [1, 2, 3]) {
       const [, init] = fetchMock.mock.calls[idx] as [string, RequestInit];
@@ -77,28 +88,38 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
     setCsrfToken('csrf-43');
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ credentials: [] }), { status: 200 }))
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ id: 'pk-1', provider: 'openai', status: 'configured' }), {
+        new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'pk-1', provider: 'openai', isActive: true }), {
           status: 201,
         }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ id: 'pk-1', status: 'disabled' }), { status: 200 }),
+        new Response(JSON.stringify({ id: 'pk-1', isActive: false }), { status: 200 }),
       )
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
 
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    expect(await listProviderCredentials()).toEqual([]);
+    expect((await listProviderCredentials()).items).toEqual([]);
     const cred = await createProviderCredential({
       provider: 'openai',
       label: 'primary',
-      apiKey: 'test-key',
+      credential: 'test-key',
     });
     expect(cred.id).toBe('pk-1');
-    const updated = await updateProviderCredential('pk-1', { status: 'disabled' });
-    expect(updated.status).toBe('disabled');
+    const updated = await updateProviderCredential('pk-1', {
+      label: 'primary',
+      credential: 'replacement',
+    });
+    expect(updated.id).toBe('pk-1');
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toHaveProperty('credential', 'test-key');
+    expect(JSON.parse(fetchMock.mock.calls[2]![1].body)).toEqual({
+      label: 'primary',
+      credential: 'replacement',
+    });
     await deleteProviderCredential('pk-1');
   });
 
@@ -109,10 +130,10 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            orgId: 'o-1',
-            orgName: 'Acme',
+            id: 'o-1',
+            name: 'Acme',
             monthlyBudgetMicrodollars: '100000000',
-            billingPeriod: '2026-12',
+            createdAt: '2026-12-01T00:00:00Z',
           }),
           { status: 200 },
         ),
@@ -120,10 +141,10 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            orgId: 'o-1',
-            orgName: 'Acme',
+            id: 'o-1',
+            name: 'Acme',
             monthlyBudgetMicrodollars: '200000000',
-            billingPeriod: '2026-12',
+            createdAt: '2026-12-01T00:00:00Z',
           }),
           { status: 200 },
         ),
@@ -138,7 +159,7 @@ describe('Phase 4.3: Key Vault & Org Management', () => {
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const org = await getOrgSettings();
-    expect(org.orgName).toBe('Acme');
+    expect(org.name).toBe('Acme');
     const updatedOrg = await updateOrgBudget('200000000');
     expect(updatedOrg.monthlyBudgetMicrodollars).toBe('200000000');
     expect(await listOrgUsers()).toEqual([]);

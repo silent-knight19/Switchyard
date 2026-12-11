@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { ApiClientError } from '../lib/types';
+import { Brand } from './AppShell';
 import { useAuth } from './AuthProvider';
 
 export function LoginForm({ expiredMessage }: { expiredMessage?: string | null }) {
@@ -41,18 +42,30 @@ export function LoginForm({ expiredMessage }: { expiredMessage?: string | null }
 
   return (
     <div className="auth-page">
-      <main className="auth-card" aria-labelledby="login-heading">
-        <div className="auth-brand">
-          <span className="brand-mark" aria-hidden="true">
-            SY
-          </span>
-          <div>
-            <h1 id="login-heading" className="auth-title">
-              Switchyard Control Plane
-            </h1>
-            <p className="auth-subtitle">Sign in to your organization workspace</p>
-          </div>
+      <aside className="auth-intro">
+        <Brand />
+        <div className="auth-editorial">
+          <h2>
+            The inference
+            <br />
+            control plane.
+          </h2>
+          <p>Route model requests, control spend, and see where every attempt went.</p>
         </div>
+        <ol className="routing-diagram" aria-label="Request path">
+          <li>Your application</li>
+          <li>Switchyard</li>
+          <li>Model provider</li>
+        </ol>
+      </aside>
+      <main className="auth-card" aria-labelledby="login-heading">
+        <div className="auth-mobile-brand">
+          <Brand />
+        </div>
+        <h1 id="login-heading" className="auth-title">
+          Sign in
+        </h1>
+        <p className="auth-subtitle">Use your workspace email and password.</p>
 
         {expiredMessage ? (
           <div className="alert alert-warning" role="status">
@@ -108,10 +121,7 @@ export function LoginForm({ expiredMessage }: { expiredMessage?: string | null }
           </button>
         </form>
 
-        <p className="auth-footnote">
-          Sessions use HttpOnly same-origin cookies. Credentials are never stored in browser
-          storage.
-        </p>
+        <p className="auth-footnote">Need access? Contact your workspace administrator.</p>
       </main>
     </div>
   );

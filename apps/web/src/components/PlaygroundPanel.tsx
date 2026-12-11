@@ -9,6 +9,7 @@ import {
   streamPlaygroundCompletion,
 } from '../lib/playground-stream';
 import { ApiClientError } from '../lib/types';
+import { PageHeading, Status } from './WorkspaceUi';
 import { useAuth } from './AuthProvider';
 
 type StreamState = 'idle' | 'streaming' | 'completed' | 'cancelled' | 'error';
@@ -109,18 +110,11 @@ export function PlaygroundPanel() {
   }
 
   return (
-    <section aria-labelledby="playground-heading">
-      <div className="page-header">
-        <div>
-          <h1 id="playground-heading" className="page-title">
-            Playground
-          </h1>
-          <p className="page-subtitle">
-            Authenticated browser-session streaming inference through the Switchyard gateway
-          </p>
-        </div>
-      </div>
-
+    <section aria-label="Playground">
+      <PageHeading
+        title="Playground"
+        description="Test a model request and watch the response stream."
+      />
       {errorMessage ? (
         <div
           className={`alert ${streamState === 'cancelled' ? 'alert-warning' : 'alert-error'}`}
@@ -130,10 +124,10 @@ export function PlaygroundPanel() {
         </div>
       ) : null}
 
-      <div className="panel-grid">
-        <article className="card panel">
+      <div className="playground-layout">
+        <article className="composer">
           <div className="panel-header">
-            <h2 className="panel-title">Request Configuration</h2>
+            <h2 className="panel-title">Compose request</h2>
           </div>
           <form onSubmit={handleStart} className="auth-form">
             <div className="field">
@@ -155,78 +149,83 @@ export function PlaygroundPanel() {
               </select>
             </div>
 
-            <div className="panel-grid" style={{ gap: '0.75rem' }}>
-              <div className="field">
-                <label htmlFor="pg-temp" className="field-label">
-                  Temperature {!selectedModel.supportsTemperature ? '(Unsupported by model)' : ''}
-                </label>
-                <input
-                  id="pg-temp"
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="2"
-                  className="field-input"
-                  value={temperature}
-                  disabled={!selectedModel.supportsTemperature || streamState === 'streaming'}
-                  onChange={(e) => setTemperature(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="pg-max-tokens" className="field-label">
-                  Max Tokens (max {selectedModel.maxTokensLimit})
-                </label>
-                <input
-                  id="pg-max-tokens"
-                  type="number"
-                  min="1"
-                  max={selectedModel.maxTokensLimit}
-                  className="field-input"
-                  value={maxTokens}
-                  disabled={streamState === 'streaming'}
-                  onChange={(e) => setMaxTokens(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="field">
-              <label htmlFor="pg-system" className="field-label">
-                System Prompt (optional)
-              </label>
-              <textarea
-                id="pg-system"
-                rows={2}
-                className="field-input"
-                value={systemPrompt}
-                disabled={streamState === 'streaming'}
-                onChange={(e) => setSystemPrompt(e.target.value)}
-                placeholder="You are a helpful assistant."
-              />
-            </div>
-
             <div className="field">
               <label htmlFor="pg-prompt" className="field-label">
                 Prompt
               </label>
               <textarea
                 id="pg-prompt"
-                rows={4}
+                rows={8}
                 required
                 className="field-input"
                 value={prompt}
                 disabled={streamState === 'streaming'}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Enter your prompt..."
+                placeholder="Write a prompt for the model"
               />
             </div>
 
+            <details className="advanced-settings">
+              <summary>Model settings</summary>
+              <div className="auth-form">
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="pg-temp" className="field-label">
+                      Temperature{' '}
+                      {!selectedModel.supportsTemperature ? '(Unsupported by model)' : ''}
+                    </label>
+                    <input
+                      id="pg-temp"
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="2"
+                      className="field-input"
+                      value={temperature}
+                      disabled={!selectedModel.supportsTemperature || streamState === 'streaming'}
+                      onChange={(e) => setTemperature(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pg-max-tokens" className="field-label">
+                      Max Tokens (max {selectedModel.maxTokensLimit})
+                    </label>
+                    <input
+                      id="pg-max-tokens"
+                      type="number"
+                      min="1"
+                      max={selectedModel.maxTokensLimit}
+                      className="field-input"
+                      value={maxTokens}
+                      disabled={streamState === 'streaming'}
+                      onChange={(e) => setMaxTokens(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="pg-system" className="field-label">
+                    System instructions
+                  </label>
+                  <textarea
+                    id="pg-system"
+                    rows={2}
+                    className="field-input"
+                    value={systemPrompt}
+                    disabled={streamState === 'streaming'}
+                    onChange={(e) => setSystemPrompt(e.target.value)}
+                    placeholder="Optional instructions for the model"
+                  />
+                </div>
+              </div>
+            </details>
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <button
                 type="submit"
                 className="btn btn-primary"
                 disabled={streamState === 'streaming' || !prompt.trim()}
               >
-                {streamState === 'streaming' ? 'Streaming…' : 'Send Request'}
+                {streamState === 'streaming' ? 'Streaming…' : 'Run request'}
               </button>
               {streamState === 'streaming' ? (
                 <button type="button" className="btn btn-secondary" onClick={handleStop}>
@@ -237,36 +236,25 @@ export function PlaygroundPanel() {
           </form>
         </article>
 
-        <article className="card panel">
+        <article className="response-pane">
           <div className="panel-header">
             <h2 className="panel-title">Response</h2>
-            <span className="role-badge">
-              {streamState === 'idle'
-                ? 'Ready'
-                : streamState === 'streaming'
-                  ? 'Streaming'
-                  : streamState === 'completed'
-                    ? 'Complete'
-                    : streamState === 'cancelled'
-                      ? 'Incomplete (Cancelled)'
-                      : 'Incomplete (Error)'}
-            </span>
+            <Status value={streamState === 'idle' ? 'ready' : streamState} />
           </div>
-
-          <pre
-            className="card mono"
-            style={{
-              minHeight: '180px',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              marginBottom: '1rem',
-              fontSize: '0.875rem',
-            }}
-          >
+          <pre className="response-text mono" tabIndex={0}>
             {output ||
-              (streamState === 'streaming' ? 'Waiting for first token…' : 'No output yet.')}
+              (streamState === 'streaming'
+                ? 'Waiting for the first token…'
+                : 'The model’s response will appear here.')}
           </pre>
-
+          {metrics.requestId && (
+            <a
+              className="response-trace text-link"
+              href={`#traces?request=${encodeURIComponent(metrics.requestId)}`}
+            >
+              Inspect this request ↗
+            </a>
+          )}
           <dl className="metric-list">
             <div className="metric-row">
               <dt>TTFT / Elapsed</dt>
@@ -290,9 +278,9 @@ export function PlaygroundPanel() {
             <div className="metric-row">
               <dt>Cost</dt>
               <dd>
-                {metrics.confirmedCostMicrodollars
+                {metrics.confirmedCostMicrodollars !== null
                   ? formatMicrodollars(metrics.confirmedCostMicrodollars)
-                  : metrics.estimatedCostMicrodollars
+                  : metrics.estimatedCostMicrodollars !== null
                     ? `Est. ${formatMicrodollars(metrics.estimatedCostMicrodollars)}`
                     : '—'}
               </dd>

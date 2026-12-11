@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getRequestDetail, getRequestPayload, listTraces } from '../lib/api-client';
 import { formatLatencyMs, formatMicrodollars, formatNumber } from '../lib/format';
 import {
@@ -10,6 +10,7 @@ import {
   type TraceListQuery,
   type TraceMetadataItem,
 } from '../lib/types';
+import { Drawer, PageHeading, Status } from './WorkspaceUi';
 import { useAuth } from './AuthProvider';
 
 export function formatPayloadStatusLabel(payload: RequestPayloadResult): string {
@@ -42,7 +43,7 @@ export function formatSafePayloadText(value: unknown): string {
   }
 }
 
-export function TracesExplorerPanel() {
+export function TracesExplorerPanel({ requestId = null }: { requestId?: string | null }) {
   const { principal, markSessionExpired } = useAuth();
   const isAdmin = principal?.role === 'admin';
 
@@ -53,6 +54,7 @@ export function TracesExplorerPanel() {
   const [virtualKeyFilter, setVirtualKeyFilter] = useState('');
   const [fromFilter, setFromFilter] = useState('');
   const [toFilter, setToFilter] = useState('');
+  const [applied, setApplied] = useState<TraceListQuery>({ limit: 25 });
 
   // List state
   const [items, setItems] = useState<TraceMetadataItem[]>([]);
@@ -63,7 +65,8 @@ export function TracesExplorerPanel() {
   const [error, setError] = useState<string | null>(null);
 
   // Detail & payload state
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedId = requestId;
+  const inspectorRequest = useRef<AbortController | null>(null);
   const [detail, setDetail] = useState<RequestDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -72,25 +75,23 @@ export function TracesExplorerPanel() {
   const [payloadLoading, setPayloadLoading] = useState(false);
   const [payloadError, setPayloadError] = useState<string | null>(null);
 
-  const buildQuery = useCallback(
-    (cursor?: string): TraceListQuery => ({
+  function applyFilters() {
+    setApplied({
       ...(statusFilter ? { status: statusFilter } : {}),
       ...(providerFilter.trim() ? { provider: providerFilter.trim() } : {}),
       ...(modelFilter.trim() ? { model: modelFilter.trim() } : {}),
       ...(virtualKeyFilter.trim() ? { virtualKeyId: virtualKeyFilter.trim() } : {}),
       ...(fromFilter ? { from: new Date(fromFilter).toISOString() } : {}),
       ...(toFilter ? { to: new Date(toFilter).toISOString() } : {}),
-      ...(cursor ? { cursor } : {}),
       limit: 25,
-    }),
-    [statusFilter, providerFilter, modelFilter, virtualKeyFilter, fromFilter, toFilter],
-  );
+    });
+  }
 
   const loadTraces = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await listTraces(buildQuery());
+      const res = await listTraces(applied);
       setItems(res.items);
       setNextCursor(res.nextCursor);
       setHasMore(res.hasMore);
@@ -103,7 +104,7 @@ export function TracesExplorerPanel() {
     } finally {
       setLoading(false);
     }
-  }, [buildQuery, markSessionExpired]);
+  }, [applied, markSessionExpired]);
 
   useEffect(() => {
     void loadTraces();
@@ -114,7 +115,7 @@ export function TracesExplorerPanel() {
     setLoadingMore(true);
     setError(null);
     try {
-      const res = await listTraces(buildQuery(nextCursor));
+      const res = await listTraces({ ...applied, cursor: nextCursor });
       setItems((prev) => [...prev, ...res.items]);
       setNextCursor(res.nextCursor);
       setHasMore(res.hasMore);
@@ -129,43 +130,49 @@ export function TracesExplorerPanel() {
     }
   }
 
-  async function handleSelectRequest(requestId: string) {
-    setSelectedId(requestId);
+  useEffect(() => {
+    if (!selectedId) return;
+    const controller = new AbortController();
+    inspectorRequest.current = controller;
     setDetail(null);
     setDetailError(null);
     setDetailLoading(true);
     setPayload(null);
     setPayloadError(null);
+    setPayloadLoading(false);
 
-    try {
-      const reqDetail = await getRequestDetail(requestId);
-      setDetail(reqDetail);
-    } catch (err) {
-      if (err instanceof ApiClientError && err.code === 'UNAUTHORIZED') {
-        markSessionExpired();
-        return;
-      }
-      setDetailError(err instanceof Error ? err.message : 'Failed to load request detail.');
-    } finally {
-      setDetailLoading(false);
-    }
-  }
+    void getRequestDetail(selectedId, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setDetail(result);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiClientError && error.code === 'UNAUTHORIZED') markSessionExpired();
+        else
+          setDetailError(error instanceof Error ? error.message : 'Failed to load request detail.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setDetailLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [selectedId, markSessionExpired]);
 
   async function handleLoadPayload(requestId: string) {
-    if (!isAdmin) return;
+    const signal = inspectorRequest.current?.signal;
+    if (!isAdmin || !signal || signal.aborted) return;
     setPayloadLoading(true);
     setPayloadError(null);
     try {
-      const res = await getRequestPayload(requestId);
-      setPayload(res);
-    } catch (err) {
-      if (err instanceof ApiClientError && err.code === 'UNAUTHORIZED') {
-        markSessionExpired();
-        return;
-      }
-      setPayloadError(err instanceof Error ? err.message : 'Failed to load trace payload.');
+      const result = await getRequestPayload(requestId, signal);
+      if (!signal.aborted) setPayload(result);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof ApiClientError && error.code === 'UNAUTHORIZED') markSessionExpired();
+      else
+        setPayloadError(error instanceof Error ? error.message : 'Failed to load trace payload.');
     } finally {
-      setPayloadLoading(false);
+      if (!signal.aborted) setPayloadLoading(false);
     }
   }
 
@@ -176,36 +183,30 @@ export function TracesExplorerPanel() {
     setVirtualKeyFilter('');
     setFromFilter('');
     setToFilter('');
+    setApplied({ limit: 25 });
   }
 
   return (
-    <section aria-labelledby="traces-heading">
-      <div className="page-header">
-        <div>
-          <h1 id="traces-heading" className="page-title">
-            Request Traces
-          </h1>
-          <p className="page-subtitle">
-            Keyset-paginated request ledger, attempt timeline, and protected payload inspection
-          </p>
-        </div>
-      </div>
-
+    <section aria-label="Request traces">
+      <PageHeading
+        title="Request traces"
+        description="Follow a request through its provider attempts, timing, and cost."
+      />
       {error ? (
         <div className="alert alert-error" role="alert">
           {error}
         </div>
       ) : null}
 
-      <article className="card panel" style={{ marginBottom: '1rem' }}>
+      <article className="trace-filters">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void loadTraces();
+            applyFilters();
           }}
           className="auth-form"
         >
-          <div className="kpi-grid" style={{ marginBottom: 0 }}>
+          <div className="trace-filter-grid">
             <div className="field">
               <label htmlFor="tr-status" className="field-label">
                 Status
@@ -284,17 +285,26 @@ export function TracesExplorerPanel() {
             </div>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button type="submit" className="btn btn-sm btn-primary" disabled={loading}>
-              Apply Filters
+            <button
+              type="submit"
+              className="btn btn-sm btn-primary"
+              disabled={loading || loadingMore}
+            >
+              Apply filters
             </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={handleResetFilters}>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={handleResetFilters}
+              disabled={loading || loadingMore}
+            >
               Reset
             </button>
           </div>
         </form>
       </article>
 
-      <article className="card panel" style={{ marginBottom: '1rem' }}>
+      <article className="data-section">
         <div className="panel-header">
           <h2 className="panel-title">Requests</h2>
           <span className="panel-meta">{items.length} loaded</span>
@@ -325,10 +335,10 @@ export function TracesExplorerPanel() {
                     <tr key={item.requestId}>
                       <td className="mono">{item.requestId.slice(0, 12)}…</td>
                       <td>
-                        <span className="role-badge">{item.status}</span>
+                        <Status value={item.status} />
                       </td>
                       <td>
-                        <span className="role-badge">{item.cacheStatus}</span>
+                        <Status value={item.cacheStatus} />
                       </td>
                       <td>
                         <span className="mono">
@@ -344,7 +354,9 @@ export function TracesExplorerPanel() {
                         <button
                           type="button"
                           className="btn btn-sm btn-secondary"
-                          onClick={() => void handleSelectRequest(item.requestId)}
+                          onClick={() => {
+                            window.location.hash = `traces?request=${encodeURIComponent(item.requestId)}`;
+                          }}
                         >
                           Inspect
                         </button>
@@ -371,22 +383,15 @@ export function TracesExplorerPanel() {
       </article>
 
       {selectedId ? (
-        <article className="card panel" aria-label="Request detail">
-          <div className="panel-header">
-            <h2 className="panel-title">Request Detail: {selectedId}</h2>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => {
-                setSelectedId(null);
-                setDetail(null);
-                setPayload(null);
-              }}
-            >
-              Close
-            </button>
-          </div>
-
+        <Drawer
+          key={selectedId}
+          title="Request detail"
+          onClose={() => {
+            inspectorRequest.current?.abort();
+            window.location.hash = 'traces';
+          }}
+        >
+          <p className="trace-id mono">{selectedId}</p>
           {detailLoading ? (
             <p className="empty-inline">Loading request detail…</p>
           ) : detailError ? (
@@ -440,41 +445,45 @@ export function TracesExplorerPanel() {
               <h3 className="panel-title" style={{ marginBottom: '0.5rem' }}>
                 Attempt Timeline ({detail.attempts.length})
               </h3>
-              <div className="table-wrap" style={{ marginBottom: '1rem' }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">#</th>
-                      <th scope="col">Role</th>
-                      <th scope="col">Provider / Model</th>
-                      <th scope="col">Outcome</th>
-                      <th scope="col">Tokens (In / Out)</th>
-                      <th scope="col">Duration</th>
-                      <th scope="col">Effective Cost</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {detail.attempts.map((att) => (
-                      <tr key={att.attemptId}>
-                        <td>{att.attemptNumber}</td>
-                        <td>{att.isPrimary ? 'Primary' : 'Fallback'}</td>
-                        <td className="mono">
-                          {att.provider} / {att.model}
-                        </td>
-                        <td>
-                          {att.status} {att.outcome ? `(${att.outcome})` : ''}
-                        </td>
-                        <td>
-                          {att.tokensIn !== null ? formatNumber(att.tokensIn) : '—'} /{' '}
-                          {att.tokensOut !== null ? formatNumber(att.tokensOut) : '—'}
-                        </td>
-                        <td>{formatLatencyMs(att.durationMs)}</td>
-                        <td>{formatMicrodollars(att.effectiveCostMicrodollars)}</td>
+              {detail.attempts.length ? (
+                <div className="table-wrap" style={{ marginBottom: '1rem' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">#</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Provider / Model</th>
+                        <th scope="col">Outcome</th>
+                        <th scope="col">Tokens (In / Out)</th>
+                        <th scope="col">Duration</th>
+                        <th scope="col">Effective Cost</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {detail.attempts.map((att) => (
+                        <tr key={att.attemptId}>
+                          <td>{att.attemptNumber}</td>
+                          <td>{att.isPrimary ? 'Primary' : 'Fallback'}</td>
+                          <td className="mono">
+                            {att.provider} / {att.model}
+                          </td>
+                          <td>
+                            {att.status} {att.outcome ? `(${att.outcome})` : ''}
+                          </td>
+                          <td>
+                            {att.tokensIn !== null ? formatNumber(att.tokensIn) : '—'} /{' '}
+                            {att.tokensOut !== null ? formatNumber(att.tokensOut) : '—'}
+                          </td>
+                          <td>{formatLatencyMs(att.durationMs)}</td>
+                          <td>{formatMicrodollars(att.effectiveCostMicrodollars)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="empty-inline">No provider attempts were recorded for this request.</p>
+              )}
 
               <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '1rem' }}>
                 <div className="panel-header">
@@ -544,7 +553,7 @@ export function TracesExplorerPanel() {
               </div>
             </>
           ) : null}
-        </article>
+        </Drawer>
       ) : null}
     </section>
   );

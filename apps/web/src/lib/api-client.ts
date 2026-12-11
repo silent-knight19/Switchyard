@@ -2,8 +2,6 @@ import {
   ApiClientError,
   type ApiErrorCode,
   type AuthPrincipal,
-  type CreateProviderCredentialRequest,
-  type CreateVirtualKeyRequest,
   type CreateVirtualKeyResponse,
   type ObservabilityAggregates,
   type OrgSettings,
@@ -13,7 +11,8 @@ import {
   type RequestPayloadResult,
   type TraceListQuery,
   type TraceListResult,
-  type UpdateProviderCredentialRequest,
+  type KeyPage,
+  type ProviderCredentialInput,
   type UsageBudgetSummary,
   type UserRole,
   type VirtualKeyItem,
@@ -105,19 +104,14 @@ let sessionRestore: Promise<AuthPrincipal> | null = null;
 
 export function fetchSession(): Promise<AuthPrincipal> {
   if (sessionRestore) return sessionRestore;
-
   sessionRestore = (async () => {
     const principal = await apiFetch<AuthPrincipal>('/api/auth/me', { method: 'GET' });
-    if (principal.csrfToken) {
-      setCsrfToken(principal.csrfToken);
-    } else {
-      await fetchCsrfToken();
-    }
+    if (principal.csrfToken) setCsrfToken(principal.csrfToken);
+    else await fetchCsrfToken();
     return principal;
   })().finally(() => {
     sessionRestore = null;
   });
-
   return sessionRestore;
 }
 
@@ -161,19 +155,9 @@ export async function loginWithCredentials(
 }
 
 export async function logoutSession(): Promise<void> {
-  if (!inMemoryCsrfToken) {
-    try {
-      await fetchCsrfToken();
-    } catch {
-      // Proceed with logout attempt even if CSRF pre-fetch fails
-    }
-  }
-
-  try {
-    await apiFetch<void>('/api/auth/logout', { method: 'POST' });
-  } finally {
-    setCsrfToken(null);
-  }
+  if (!inMemoryCsrfToken) await fetchCsrfToken();
+  await apiFetch<void>('/api/auth/logout', { method: 'POST' });
+  setCsrfToken(null);
 }
 
 export async function getUsageSummary(billingPeriod?: string): Promise<UsageBudgetSummary> {
@@ -201,18 +185,12 @@ export async function getObservabilityAggregates(params?: {
 }
 
 // SW-4.3.1: Virtual key management
-export async function listVirtualKeys(): Promise<VirtualKeyItem[]> {
-  const res = await apiFetch<{ keys: VirtualKeyItem[] } | VirtualKeyItem[]>('/api/keys');
-  return Array.isArray(res) ? res : res.keys;
+export function listVirtualKeys(cursor?: string): Promise<KeyPage<VirtualKeyItem>> {
+  return apiFetch(`/api/keys${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
 }
 
-export async function createVirtualKey(
-  payload: CreateVirtualKeyRequest,
-): Promise<CreateVirtualKeyResponse> {
-  return apiFetch<CreateVirtualKeyResponse>('/api/keys', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+export function createVirtualKey(name: string): Promise<CreateVirtualKeyResponse> {
+  return apiFetch('/api/keys', { method: 'POST', body: JSON.stringify({ name }) });
 }
 
 export async function updateVirtualKeyPolicy(
@@ -232,27 +210,21 @@ export async function revokeVirtualKey(id: string): Promise<void> {
 }
 
 // SW-4.3.2: Provider credential vault
-export async function listProviderCredentials(): Promise<ProviderCredentialItem[]> {
-  const res = await apiFetch<{ credentials: ProviderCredentialItem[] } | ProviderCredentialItem[]>(
-    '/api/provider-keys',
-  );
-  return Array.isArray(res) ? res : res.credentials;
+export function listProviderCredentials(cursor?: string): Promise<KeyPage<ProviderCredentialItem>> {
+  return apiFetch(`/api/provider-keys${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
 }
 
-export async function createProviderCredential(
-  payload: CreateProviderCredentialRequest,
+export function createProviderCredential(
+  payload: ProviderCredentialInput & { provider: string },
 ): Promise<ProviderCredentialItem> {
-  return apiFetch<ProviderCredentialItem>('/api/provider-keys', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  return apiFetch('/api/provider-keys', { method: 'POST', body: JSON.stringify(payload) });
 }
 
-export async function updateProviderCredential(
+export function updateProviderCredential(
   id: string,
-  payload: UpdateProviderCredentialRequest,
+  payload: ProviderCredentialInput,
 ): Promise<ProviderCredentialItem> {
-  return apiFetch<ProviderCredentialItem>(`/api/provider-keys/${encodeURIComponent(id)}`, {
+  return apiFetch(`/api/provider-keys/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(payload),
   });
@@ -303,12 +275,22 @@ export async function listTraces(query: TraceListQuery = {}): Promise<TraceListR
   return apiFetch<TraceListResult>(`/api/observability/traces${qs ? `?${qs}` : ''}`);
 }
 
-export async function getRequestDetail(requestId: string): Promise<RequestDetail> {
-  return apiFetch<RequestDetail>(`/api/observability/requests/${encodeURIComponent(requestId)}`);
+export async function getRequestDetail(
+  requestId: string,
+  signal?: AbortSignal,
+): Promise<RequestDetail> {
+  return apiFetch<RequestDetail>(
+    `/api/observability/requests/${encodeURIComponent(requestId)}`,
+    signal ? { signal } : {},
+  );
 }
 
-export async function getRequestPayload(requestId: string): Promise<RequestPayloadResult> {
+export async function getRequestPayload(
+  requestId: string,
+  signal?: AbortSignal,
+): Promise<RequestPayloadResult> {
   return apiFetch<RequestPayloadResult>(
     `/api/observability/requests/${encodeURIComponent(requestId)}/payload`,
+    signal ? { signal } : {},
   );
 }

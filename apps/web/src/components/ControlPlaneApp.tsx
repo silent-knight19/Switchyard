@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { AppShell, type NavSection } from './AppShell';
+import React, { useEffect, useState } from 'react';
+import { AppShell, Brand, getSection } from './AppShell';
 import { AuthProvider, useAuth } from './AuthProvider';
 import { DashboardOverview } from './DashboardOverview';
 import { LoginForm } from './LoginForm';
@@ -9,11 +9,20 @@ import { OrgSettingsPanel } from './OrgSettingsPanel';
 import { PlaygroundPanel } from './PlaygroundPanel';
 import { ProviderKeysPanel } from './ProviderKeysPanel';
 import { TracesExplorerPanel } from './TracesExplorerPanel';
+import { WorkspaceSetup } from './WorkspaceSetup';
 import { VirtualKeysPanel } from './VirtualKeysPanel';
 
 function ControlPlaneContent() {
   const { status, principal, errorMessage, logout, retryBootstrap } = useAuth();
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [hash, setHash] = useState('');
+  useEffect(() => {
+    const read = () => {
+      if (window.location.hash !== '#main-content') setHash(window.location.hash);
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
 
   if (status === 'loading') {
     return (
@@ -23,7 +32,7 @@ function ControlPlaneContent() {
         aria-busy="true"
         aria-label="Restoring session"
       >
-        <div className="skeleton skeleton-logo" />
+        <Brand />
         <p className="bootstrap-text">Verifying session…</p>
       </div>
     );
@@ -53,19 +62,18 @@ function ControlPlaneContent() {
     return <LoginForm expiredMessage={status === 'expired' ? errorMessage : null} />;
   }
 
+  const activeSection = getSection(hash, principal.role);
+
   return (
-    <AppShell
-      principal={principal}
-      activeSection={activeSection}
-      onSelectSection={setActiveSection}
-      onLogout={logout}
-    >
+    <AppShell principal={principal} activeSection={activeSection} onLogout={logout}>
       {activeSection === 'overview' ? (
         <DashboardOverview />
+      ) : activeSection === 'setup' ? (
+        <WorkspaceSetup admin={principal.role === 'admin'} />
       ) : activeSection === 'playground' ? (
         <PlaygroundPanel />
       ) : activeSection === 'traces' ? (
-        <TracesExplorerPanel />
+        <TracesExplorerPanel requestId={new URLSearchParams(hash.split('?')[1]).get('request')} />
       ) : activeSection === 'virtual-keys' ? (
         <VirtualKeysPanel />
       ) : activeSection === 'provider-keys' ? (
