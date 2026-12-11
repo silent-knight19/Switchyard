@@ -129,6 +129,26 @@ describe('SW-5.1.4 ExactCacheService', () => {
     expect(entries.size).toBe(0);
   });
 
+  it('requires explicit successful completion before storing', async () => {
+    const { store, entries } = createMemoryStore();
+    const service = new ExactCacheService(store, SECRET, { isHealthy: () => true });
+    const eligibility: ExactCacheEligibilityContext = {
+      exactCacheEnabled: true,
+      storePayloads: true,
+      isTextOnly: true,
+      temperature: 0,
+      validModelCapability: true,
+    };
+    expect(
+      await service.storeIfEligible({
+        identity: makeIdentity(),
+        eligibility,
+        completion: { model: 'gpt-4o-mini', text: 'unverified' },
+      }),
+    ).toBe(false);
+    expect(entries.size).toBe(0);
+  });
+
   it('fails closed when gateway is fenced or accounting is unhealthy', async () => {
     const { store } = createMemoryStore();
     const lookupSpy = vi.spyOn(store, 'lookupExactCache');
@@ -174,9 +194,10 @@ describe('SW-5.1.4 ExactCacheService', () => {
     });
 
     const sse = buildCanonicalSseChunks('chatcmpl-1', 1700000000, completion);
-    expect(sse).toHaveLength(3);
+    expect(sse).toHaveLength(4);
     expect(sse[0]).toContain('"content":"hello"');
-    expect(sse[1]).toContain('"total_tokens":5');
-    expect(sse[2]).toBe('data: [DONE]\n\n');
+    expect(sse[1]).toContain('"finish_reason":"stop"');
+    expect(sse[2]).toContain('"total_tokens":5');
+    expect(sse[3]).toBe('data: [DONE]\n\n');
   });
 });

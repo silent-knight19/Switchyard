@@ -122,6 +122,13 @@ export function buildCanonicalSseChunks(
     })}\n\n`,
   ];
 
+  chunks.push(
+    `data: ${JSON.stringify({
+      ...chunkBase,
+      choices: [{ index: 0, delta: {}, finish_reason: completion.finishReason ?? 'stop' }],
+    })}\n\n`,
+  );
+
   if (completion.usage) {
     chunks.push(
       `data: ${JSON.stringify({
@@ -163,6 +170,7 @@ export class ExactCacheService {
 
     const requestHmac = computeCanonicalRequestHmac(params.identity, this.hmacSecret);
     const cached = await this.store.lookupExactCache(params.identity.orgId, requestHmac);
+    this.assertHealthy();
     if (!cached) {
       return { status: 'miss', requestHmac };
     }
@@ -184,6 +192,8 @@ export class ExactCacheService {
 
   async storeIfEligible(params: ExactCacheStoreParams): Promise<boolean> {
     this.assertHealthy();
+
+    if (params.eligibility.responseCompleted !== true) return false;
 
     const responseBytes = Buffer.byteLength(JSON.stringify(params.completion), 'utf8');
     const eligibility = evaluateExactCacheEligibility({
