@@ -17,7 +17,7 @@ import { provisionRoles } from '../bootstrap.js';
  * label plus a per-run token) before any database is created or any role password is changed.
  */
 
-const DEFAULT_IMAGE = 'postgres:16.8-alpine';
+const DEFAULT_IMAGE = 'pgvector/pgvector:0.8.7-pg16-bookworm';
 
 /** Docker label stamped on every cluster this module creates. */
 export const CLUSTER_LABEL_KEY = 'switchyard.test';

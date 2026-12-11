@@ -47,6 +47,9 @@ jobs:
       - name: Verify TypeScript types
         run: pnpm typecheck
 
+      - name: Provision checksum-verified embedding model
+        run: node scripts/download-embedding-model.mjs
+
       - name: Run automated tests
         run: pnpm test
 

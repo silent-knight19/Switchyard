@@ -39,6 +39,8 @@ const MIGRATION_FILES = [
   '0011-session-tenant-lookup.sql',
   '0012-initialize-gateway-epoch.sql',
   '0013-grant-worker-request-summary.sql',
+  '0014-exact-cache-entries.sql',
+  '0015-semantic-cache-entries.sql',
 ];
 const ALL_VERSIONS = MIGRATION_FILES.map((fileName) => fileName.slice(0, 4));
 
@@ -258,7 +260,7 @@ describe('SW-1.3.1 migration runner: locking, integrity, bootstrap (real Postgre
 
   it('preserves an existing gateway epoch while applying 0012', async () => {
     const database = await createDatabase('existing-epoch');
-    const dir = copyMigrationsToTempDir(MIGRATION_FILES.slice(0, -2));
+    const dir = copyMigrationsToTempDir(MIGRATION_FILES.slice(0, 11));
     try {
       await migrate(database, dir);
       const verifier = new pg.Client({ connectionString: database.url });
@@ -267,7 +269,7 @@ describe('SW-1.3.1 migration runner: locking, integrity, bootstrap (real Postgre
         await verifier.query(
           'INSERT INTO public.gateway_control (id, gateway_epoch, updated_at) VALUES (1, 12, clock_timestamp())',
         );
-        expect(await migrate(database)).toEqual(['0012', '0013']);
+        expect(await migrate(database)).toEqual(['0012', '0013', '0014', '0015']);
         const { rows } = await verifier.query<{ gateway_epoch: string }>(
           'SELECT gateway_epoch FROM public.gateway_control WHERE id = 1',
         );
@@ -287,7 +289,7 @@ describe('SW-1.3.1 migration runner: locking, integrity, bootstrap (real Postgre
     const dir = copyMigrationsToTempDir(MIGRATION_FILES.slice(0, -1));
     try {
       const error = await expectMigrationError(migrate(database, dir), 'MIGRATION_FILE_MISSING');
-      expect(error.message).toMatch(/0013/);
+      expect(error.message).toMatch(/0015/);
     } finally {
       removeTempDir(dir);
     }
@@ -548,6 +550,8 @@ describe('SW-1.3.1 migration runner: locking, integrity, bootstrap (real Postgre
       '0011',
       '0012',
       '0013',
+      '0014',
+      '0015',
     ]);
     expect(events).toContain('adopted:0001');
     expect(events).toContain('adopted:0002');
