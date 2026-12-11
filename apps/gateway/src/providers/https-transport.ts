@@ -39,9 +39,20 @@ export function parseRetryAfter(value: string | null | undefined): number | unde
   return Math.min(86_400_000, Math.max(0, delay));
 }
 
-/** Fixed destination for the future OpenAI adapter. Only validated catalog IDs belong here. */
-export function createOpenAiTransport(
+interface FixedTransportConfig {
+  buildUrl: (
+    payload: Readonly<Record<string, unknown>> & { model: string; stream?: boolean },
+  ) => string;
+  buildHeaders: (
+    secret: string,
+    contentType: string,
+    byteLength: number,
+  ) => Record<string, string | number>;
+}
+
+function createFixedHttpsTransport(
   models: ReadonlySet<string>,
+  config: FixedTransportConfig,
   limits: Readonly<HttpsLimits> = upstreamLimits,
 ) {
   const catalog = new Set(models);
@@ -89,19 +100,13 @@ export function createOpenAiTransport(
       // Node HTTPS does not follow redirects. No request-controlled origin, path or headers.
       let outgoing: ReturnType<typeof request>;
       try {
-        outgoing = request('https://api.openai.com/v1/chat/completions', {
+        outgoing = request(config.buildUrl(payload), {
           method: 'POST',
           agent,
           signal,
           maxHeaderSize: operatorLimits.headerBytes,
           rejectUnauthorized: true,
-          headers: {
-            authorization: `Bearer ${secret}`,
-            accept: contentType,
-            'content-type': 'application/json',
-            'content-length': Buffer.byteLength(data),
-            'accept-encoding': 'identity',
-          },
+          headers: config.buildHeaders(secret, contentType, Buffer.byteLength(data)),
         });
       } catch {
         reject(rejected());
@@ -163,4 +168,68 @@ export function createOpenAiTransport(
       outgoing.end(data);
     });
   };
+}
+
+function bearerHeaders(secret: string, contentType: string, byteLength: number) {
+  return {
+    authorization: `Bearer ${secret}`,
+    accept: contentType,
+    'content-type': 'application/json',
+    'content-length': byteLength,
+    'accept-encoding': 'identity',
+  };
+}
+
+/** Fixed destination for the OpenAI adapter. Only validated catalog IDs belong here. */
+export function createOpenAiTransport(
+  models: ReadonlySet<string>,
+  limits: Readonly<HttpsLimits> = upstreamLimits,
+) {
+  return createFixedHttpsTransport(
+    models,
+    {
+      buildUrl: () => 'https://api.openai.com/v1/chat/completions',
+      buildHeaders: bearerHeaders,
+    },
+    limits,
+  );
+}
+
+/** Fixed destination for the Groq adapter. Only validated catalog IDs belong here. */
+export function createGroqTransport(
+  models: ReadonlySet<string>,
+  limits: Readonly<HttpsLimits> = upstreamLimits,
+) {
+  return createFixedHttpsTransport(
+    models,
+    {
+      buildUrl: () => 'https://api.groq.com/openai/v1/chat/completions',
+      buildHeaders: bearerHeaders,
+    },
+    limits,
+  );
+}
+
+/** Fixed destination for the Google Gemini adapter. Only validated catalog IDs belong here. */
+export function createGeminiTransport(
+  models: ReadonlySet<string>,
+  limits: Readonly<HttpsLimits> = upstreamLimits,
+) {
+  return createFixedHttpsTransport(
+    models,
+    {
+      buildUrl: ({ model, stream }) =>
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:${
+          stream ? 'streamGenerateContent?alt=sse' : 'generateContent'
+        }`,
+      buildHeaders: (secret, contentType, byteLength) => ({
+        'x-goog-api-key': secret,
+        accept: contentType,
+        'content-type': 'application/json',
+        'content-length': byteLength,
+        'accept-encoding': 'identity',
+      }),
+    },
+    limits,
+  );
 }
