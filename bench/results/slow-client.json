@@ -1,16 +1,15 @@
 {
   "benchmark": "SW-4.8.3-slow-client-memory",
-  "timestamp": "2026-12-10T20:04:02.805Z",
-  "durationMs": 58.615,
-  "chunksWritten": 27,
+  "timestamp": "2026-12-11T10:25:32.228Z",
+  "durationMs": 134.061,
   "chunksConsumed": 25,
-  "backpressurePauses": 13,
   "cancelledOnDownstreamClose": true,
-  "rssBeforeMb": 79.02,
-  "rssAfterMb": 80.3,
+  "upstreamAborted": true,
+  "rssBeforeMb": 128.48,
+  "rssAfterMb": 150.05,
   "eventLoopDelayMs": {
-    "p50": 10.404,
-    "p95": 10.674,
-    "p99": 10.674
+    "p50": 10.068,
+    "p95": 10.584,
+    "p99": 12.845
   }
 }

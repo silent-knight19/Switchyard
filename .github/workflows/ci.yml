@@ -8,6 +8,8 @@ on:
     branches:
       - main
       - "swarm/phase-4.*"
+      - "swarm/phase-5-prerequisite-closure"
+      - "swarm/phase-5.*"
 
 permissions:
   contents: read

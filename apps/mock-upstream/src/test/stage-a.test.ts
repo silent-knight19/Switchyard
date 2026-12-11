@@ -546,7 +546,7 @@ describe('SW-1.8.1: Deterministic Chat-Completions JSON and SSE Fixtures (Stage 
     });
 
     it('3.24 explicit valid 64-hex control secret is accepted', async () => {
-      const validSecret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; // gitleaks:allow
+      const validSecret = 'a'.repeat(64);
       const server = new MockServer({ controlSecret: validSecret });
       expect(server.getControlSecret()).toBe(validSecret);
 

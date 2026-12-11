@@ -1,5 +1,5 @@
-import { openAiResponseSource } from './providers/openai-chat.js';
-import { createOpenAiCredentialLoader } from './providers/openai-credential.js';
+import { createRuntimeResponseSource } from './providers/runtime-dispatch.js';
+import type { PlaygroundRoutesOptions } from './routes/playground.js';
 import { inspectKekEnvironment } from './vault/kek.js';
 import { EnvelopeVault } from './vault/envelope.js';
 import { loopbackMockResponseSource } from './providers/loopback-mock.js';
@@ -46,6 +46,7 @@ export interface GatewayServerContext {
   redis: RedisClient;
   lifecycle: LifecycleCoordinator;
   shutdownManager: GracefulShutdownManager;
+  playgroundOptions?: PlaygroundRoutesOptions;
   stop(): Promise<void>;
 }
 
@@ -85,6 +86,7 @@ export async function createServer(
   let postgres: PostgresClient | null = null;
   let redis: RedisClient | null = null;
   let app: AppInstance | null = null;
+  const playgroundOptions: PlaygroundRoutesOptions = {};
 
   // Cleanup boundary (R4): Guarantee resource cleanup on any initialization failure
   const cleanup = async () => {
@@ -161,6 +163,7 @@ export async function createServer(
       lifecycle,
       logger,
       config,
+      playground: playgroundOptions,
     });
 
     const shutdownManager = new GracefulShutdownManager({
@@ -178,6 +181,7 @@ export async function createServer(
       redis,
       lifecycle,
       shutdownManager,
+      playgroundOptions,
       stop: () => shutdownManager.shutdown('MANUAL'),
     };
   } catch (err) {
@@ -239,6 +243,22 @@ export async function startServer(
     if (lifecycle.isFenced()) {
       throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
     }
+    const inspection = inspectKekEnvironment(config);
+    if (config.OPENAI_PROVIDER_ENABLED && inspection.status !== 'valid') {
+      throw new StartupError(
+        'MISSING_VAULT',
+        'OpenAI dispatch requires a configured credential vault',
+      );
+    }
+    const vault = inspection.status === 'valid' ? new EnvelopeVault(inspection.keyring) : undefined;
+    const enabledProviders = new Set<string>();
+    if (privateChatEnabled(config)) enabledProviders.add('mock');
+    if (config.OPENAI_PROVIDER_ENABLED) enabledProviders.add('openai');
+    if (vault) {
+      enabledProviders.add('gemini');
+      enabledProviders.add('groq');
+    }
+
     if (config.MOCK_PROVIDER_ENABLED || config.OPENAI_PROVIDER_ENABLED) {
       const persistenceQueue = createAttemptPersistenceQueue({
         host: config.REDIS_HOST,
@@ -264,42 +284,36 @@ export async function startServer(
           fencing,
           concurrencyLimits: { global: 64, org: 16, provider: 64 },
           persistenceQueue,
+          enabledProviders,
           ...(config.MOCK_FALLBACK_ENABLED && config.MOCK_PROVIDER_ENABLED
             ? { mockFallbackEnabled: true }
             : {}),
-          ...(config.OPENAI_PROVIDER_ENABLED ? { provider: 'openai' } : {}),
         },
       );
     }
-    if (syntheticAdmission && privateChatEnabled(config)) {
-      registerPrivateChatRoute(
-        app,
-        syntheticAdmission,
-        config.MOCK_UPSTREAM_PORT === undefined
+    if (syntheticAdmission) {
+      const mockSource = privateChatEnabled(config)
+        ? config.MOCK_UPSTREAM_PORT === undefined
           ? mockResponseSource(new SyntheticMockDispatcher())
-          : loopbackMockResponseSource(config.MOCK_UPSTREAM_PORT),
-        config.BROWSER_ORIGIN,
-      );
-    }
-    if (syntheticAdmission && config.OPENAI_PROVIDER_ENABLED) {
-      const inspection = inspectKekEnvironment(config);
-      if (inspection.status !== 'valid') {
-        throw new StartupError(
-          'MISSING_VAULT',
-          'OpenAI dispatch requires a configured credential vault',
-        );
+          : loopbackMockResponseSource(config.MOCK_UPSTREAM_PORT)
+        : undefined;
+
+      const runtimeSource = createRuntimeResponseSource({
+        pool: context.postgres.pool,
+        ...(vault ? { vault } : {}),
+        openAiEnabled: Boolean(config.OPENAI_PROVIDER_ENABLED),
+        geminiEnabled: Boolean(vault),
+        groqEnabled: Boolean(vault),
+        ...(mockSource ? { sources: { mock: mockSource } } : {}),
+      });
+
+      if (privateChatEnabled(config) || config.OPENAI_PROVIDER_ENABLED) {
+        registerPrivateChatRoute(app, syntheticAdmission, runtimeSource, config.BROWSER_ORIGIN);
       }
-      registerPrivateChatRoute(
-        app,
-        syntheticAdmission,
-        openAiResponseSource(
-          createOpenAiCredentialLoader(
-            context.postgres.pool,
-            new EnvelopeVault(inspection.keyring),
-          ),
-        ),
-        config.BROWSER_ORIGIN,
-      );
+      if (context.playgroundOptions) {
+        context.playgroundOptions.admission = syntheticAdmission;
+        context.playgroundOptions.open = runtimeSource;
+      }
     }
     await app.listen({ port: config.PORT, host: config.HOST });
     lifecycle.setReady();

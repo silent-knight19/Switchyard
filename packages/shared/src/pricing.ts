@@ -91,6 +91,16 @@ const PRICING_INDEX = new Map<string, ModelPricingEntry>(
   PRICING_ENTRIES.map((entry) => [`${entry.provider}:${entry.modelId}`, entry]),
 );
 
+const MODEL_ID_INDEX = new Map<string, ModelPricingEntry[]>();
+for (const entry of PRICING_ENTRIES) {
+  const list = MODEL_ID_INDEX.get(entry.modelId);
+  if (list) {
+    list.push(entry);
+  } else {
+    MODEL_ID_INDEX.set(entry.modelId, [entry]);
+  }
+}
+
 export function hasModelPricing(provider: string, modelId: string): boolean {
   return PRICING_INDEX.has(`${provider}:${modelId}`);
 }
@@ -107,4 +117,49 @@ export function getModelPricing(provider: string, modelId: string): ModelPricing
     });
   }
   return entry;
+}
+
+export function resolveModelPricing(
+  requestedModel: string,
+  preferredProvider?: string,
+): ModelPricingEntry {
+  const colonIdx = requestedModel.indexOf(':');
+  if (colonIdx !== -1) {
+    const provider = requestedModel.slice(0, colonIdx);
+    const modelId = requestedModel.slice(colonIdx + 1);
+    if (!provider || !modelId) {
+      throw new GatewayError({
+        code: 'MODEL_UNPRICED',
+        message: `Model '${requestedModel}' is unknown or unpriced.`,
+        httpStatus: 400,
+        retryable: false,
+        details: { modelId: requestedModel },
+      });
+    }
+    return getModelPricing(provider, modelId);
+  }
+
+  if (preferredProvider) {
+    const preferred = PRICING_INDEX.get(`${preferredProvider}:${requestedModel}`);
+    if (preferred) {
+      return preferred;
+    }
+  }
+
+  const matches = MODEL_ID_INDEX.get(requestedModel);
+  if (matches && matches.length === 1) {
+    return matches[0]!;
+  }
+
+  throw new GatewayError({
+    code: 'MODEL_UNPRICED',
+    message: `Model '${requestedModel}' is unknown or unpriced.`,
+    httpStatus: 400,
+    retryable: false,
+    details: { modelId: requestedModel },
+  });
+}
+
+export function listModelPricing(): readonly ModelPricingEntry[] {
+  return PRICING_ENTRIES;
 }
