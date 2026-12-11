@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type pino from 'pino';
 import { withTenant } from '../db/tenant.js';
+import { ExactCacheRepository } from '../cache/exact-cache-repo.js';
 
 export const DEFAULT_TRACE_RETENTION_DAYS = 7;
 export const DEFAULT_RETENTION_BATCH_SIZE = 500;
@@ -20,6 +21,7 @@ export interface TraceRetentionOptions {
 export interface TraceRetentionMetrics {
   orgsProcessed: number;
   deletedCount: number;
+  exactCacheDeletedCount: number;
   batchesExecuted: number;
 }
 
@@ -48,8 +50,10 @@ export async function runTraceRetentionSweep(
           )
         ).rows.map((r) => r.org_id);
 
+  const exactCacheRepo = new ExactCacheRepository(options.pool);
   let orgsProcessed = 0;
   let deletedCount = 0;
+  let exactCacheDeletedCount = 0;
   let batchesExecuted = 0;
 
   for (const orgId of orgIds) {
@@ -79,12 +83,23 @@ export async function runTraceRetentionSweep(
         }
       }
     });
+
+    for (let batch = 0; batch < maxBatchesPerOrg; batch += 1) {
+      const count = await exactCacheRepo.pruneExpired(orgId, batchSize, now);
+      batchesExecuted += 1;
+      exactCacheDeletedCount += count;
+
+      if (count < batchSize) {
+        break;
+      }
+    }
   }
 
   options.logger?.info(
     {
       orgsProcessed,
       deletedCount,
+      exactCacheDeletedCount,
       batchesExecuted,
       cutoff: now.toISOString(),
     },
@@ -94,6 +109,7 @@ export async function runTraceRetentionSweep(
   return {
     orgsProcessed,
     deletedCount,
+    exactCacheDeletedCount,
     batchesExecuted,
   };
 }

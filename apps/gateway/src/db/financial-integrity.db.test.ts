@@ -1555,9 +1555,10 @@ describe('SW-1.3.4 Financial Immutability, Append-Only Adjustments, and Monetary
           fs.writeFileSync(path.join(tempDir, `${file.name}.sql`), file.sql, 'utf8');
         }
 
-        // Add failing migration 0014 (subsequent to all authoritative migrations)
+        // Add a failing migration after all authoritative migrations
+        const failingVersion = String(Number(files.at(-1)!.version) + 1).padStart(4, '0');
         fs.writeFileSync(
-          path.join(tempDir, '0014-failing-migration.sql'),
+          path.join(tempDir, `${failingVersion}-failing-migration.sql`),
           'SET ROLE gateway_owner; CREATE TABLE broken_table (id int); SYNTAX_ERROR_CRASH;',
           'utf8',
         );
@@ -1585,7 +1586,8 @@ describe('SW-1.3.4 Financial Immutability, Append-Only Adjustments, and Monetary
           expect(rows[0]?.exists).toBe(false);
 
           const { rows: ledger } = await verifier.query<{ version: string }>(
-            `SELECT version FROM ${MIGRATION_LEDGER_TABLE} WHERE version = '0014'`,
+            `SELECT version FROM ${MIGRATION_LEDGER_TABLE} WHERE version = $1`,
+            [failingVersion],
           );
           expect(ledger).toHaveLength(0);
         } finally {
@@ -1714,7 +1716,7 @@ describe('SW-1.3.4 Financial Immutability, Append-Only Adjustments, and Monetary
           await seeder.end();
         }
 
-        // Apply remaining migrations using authoritative migration directory (applies 0008–0013)
+        // Apply remaining migrations using authoritative migration directory (applies 0008–0014)
         const migrator2 = new pg.Pool({
           connectionString: roleConnectionString(
             upgradeDb.url,
@@ -1724,7 +1726,7 @@ describe('SW-1.3.4 Financial Immutability, Append-Only Adjustments, and Monetary
         });
         try {
           const secondRun = await runMigrations(migrator2);
-          expect(secondRun).toEqual(['0008', '0009', '0010', '0011', '0012', '0013']);
+          expect(secondRun).toEqual(['0008', '0009', '0010', '0011', '0012', '0013', '0014']);
         } finally {
           await migrator2.end();
         }

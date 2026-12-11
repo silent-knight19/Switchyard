@@ -396,7 +396,7 @@ describe('SW-1.3.1 role privileges under real authenticated sessions', () => {
     });
     try {
       const applied = await runMigrations(migrator);
-      expect(applied).toHaveLength(13);
+      expect(applied).toHaveLength(14);
     } finally {
       await migrator.end();
     }

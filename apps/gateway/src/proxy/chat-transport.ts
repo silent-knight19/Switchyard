@@ -148,6 +148,7 @@ export function registerPrivateChatRoute(
 
       const id = `chatcmpl-${randomUUID()}`;
       const created = Math.floor(Date.now() / 1000);
+      // Cache serving must be integrated inside admission, never before its safety gates.
       let model = '';
       let hijacked = false;
       let sentError = false;
