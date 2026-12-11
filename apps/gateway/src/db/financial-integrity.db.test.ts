@@ -1726,7 +1726,16 @@ describe('SW-1.3.4 Financial Immutability, Append-Only Adjustments, and Monetary
         });
         try {
           const secondRun = await runMigrations(migrator2);
-          expect(secondRun).toEqual(['0008', '0009', '0010', '0011', '0012', '0013', '0014', '0015']);
+          expect(secondRun).toEqual([
+            '0008',
+            '0009',
+            '0010',
+            '0011',
+            '0012',
+            '0013',
+            '0014',
+            '0015',
+          ]);
         } finally {
           await migrator2.end();
         }
