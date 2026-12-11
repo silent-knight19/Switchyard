@@ -337,8 +337,22 @@ export function VirtualKeysPanel() {
               </div>
               <div className="field">
                 <span className="field-label">Response Cache (Opt-In)</span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginTop: '0.25rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
+                    marginTop: '0.25rem',
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
                     <input
                       type="checkbox"
                       checked={exactCacheEnabled}
@@ -346,7 +360,14 @@ export function VirtualKeysPanel() {
                     />
                     Exact Cache (Redis)
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
                     <input
                       type="checkbox"
                       checked={privacyPolicy === 'zero_retention' ? false : semanticCacheEnabled}
@@ -356,7 +377,8 @@ export function VirtualKeysPanel() {
                     Semantic Cache (pgvector)
                   </label>
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-muted, #64748b)' }}>
-                    Subject to global kill-switch; semantic cache requires store_payloads (unavailable in Zero Retention).
+                    Subject to global kill-switch; semantic cache requires store_payloads
+                    (unavailable in Zero Retention).
                   </span>
                 </div>
               </div>
@@ -451,8 +473,22 @@ export function VirtualKeysPanel() {
               </div>
               <div className="field">
                 <span className="field-label">Response Cache (Opt-In)</span>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginTop: '0.25rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
+                    marginTop: '0.25rem',
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
                     <input
                       type="checkbox"
                       checked={editExactCache}
@@ -460,7 +496,14 @@ export function VirtualKeysPanel() {
                     />
                     Exact Cache (Redis)
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.875rem' }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
                     <input
                       type="checkbox"
                       checked={editPrivacy === 'zero_retention' ? false : editSemanticCache}
@@ -470,7 +513,8 @@ export function VirtualKeysPanel() {
                     Semantic Cache (pgvector)
                   </label>
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-muted, #64748b)' }}>
-                    Subject to global kill-switch; semantic cache requires store_payloads (unavailable in Zero Retention).
+                    Subject to global kill-switch; semantic cache requires store_payloads
+                    (unavailable in Zero Retention).
                   </span>
                 </div>
               </div>

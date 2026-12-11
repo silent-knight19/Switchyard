@@ -17,9 +17,7 @@ export type CacheHeaderMap =
 
 export type CacheLookupStep = 'exact' | 'semantic' | 'provider';
 
-export type CachePolicyBypassReason =
-  | 'store_payloads_disabled'
-  | 'cache_control_no_store';
+export type CachePolicyBypassReason = 'store_payloads_disabled' | 'cache_control_no_store';
 
 export interface CachePolicyResolution {
   readonly exactReadEnabled: boolean;

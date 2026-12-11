@@ -97,7 +97,9 @@ async function main(): Promise<void> {
   const initOk = await pool.init();
   if (!initOk || !pool.isAvailable()) {
     await pool.shutdown();
-    throw new Error('EmbeddingPool failed to initialize. Run pnpm --filter @switchyard/gateway or download-embedding-model.mjs first.');
+    throw new Error(
+      'EmbeddingPool failed to initialize. Run pnpm --filter @switchyard/gateway or download-embedding-model.mjs first.',
+    );
   }
 
   const embeddingCache = new Map<string, Float32Array>();
@@ -162,8 +164,7 @@ async function main(): Promise<void> {
 
   // Latency stats
   const sortedLat = [...latenciesMs].sort((a, b) => a - b);
-  const meanLat =
-    sortedLat.reduce((acc, v) => acc + v, 0) / Math.max(1, sortedLat.length);
+  const meanLat = sortedLat.reduce((acc, v) => acc + v, 0) / Math.max(1, sortedLat.length);
 
   const summary = {
     dataset: {
