@@ -167,7 +167,9 @@ describe('SW-5.1.4 ExactCacheService', () => {
       object: 'chat.completion',
       created: 1700000000,
       model: 'gpt-4o-mini',
-      choices: [{ index: 0, message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' }],
+      choices: [
+        { index: 0, message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' },
+      ],
       usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
     });
 

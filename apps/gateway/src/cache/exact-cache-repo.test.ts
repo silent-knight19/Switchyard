@@ -166,7 +166,10 @@ describe('ExactCacheRepository', () => {
 
   describe('pruneExpired', () => {
     it('clamps batchSize and deletes expired rows for tenant', async () => {
-      mockQuery.mockResolvedValueOnce({ rowCount: 3, rows: [{ id: '1' }, { id: '2' }, { id: '3' }] });
+      mockQuery.mockResolvedValueOnce({
+        rowCount: 3,
+        rows: [{ id: '1' }, { id: '2' }, { id: '3' }],
+      });
       const cutoff = new Date('2026-12-11T00:00:00.000Z');
 
       const deleted = await repo.pruneExpired(orgId, 99_999, cutoff);

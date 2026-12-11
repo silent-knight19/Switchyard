@@ -216,9 +216,7 @@ export function registerPrivateChatRoute(
               reply.raw.end();
               return;
             }
-            return reply
-              .code(200)
-              .send(buildCanonicalJsonResponse(id, created, lookup.completion));
+            return reply.code(200).send(buildCanonicalJsonResponse(id, created, lookup.completion));
           }
         } catch (error) {
           if (error instanceof ExactCacheFailClosedError) {

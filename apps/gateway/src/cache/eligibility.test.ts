@@ -42,9 +42,10 @@ describe('SW-5.1.2 eligibility', () => {
   });
 
   it('rejects when storePayloads is false', () => {
-    expect(
-      evaluateExactCacheEligibility({ ...eligibleContext(), storePayloads: false }),
-    ).toEqual({ eligible: false, reason: 'store_payloads_disabled' });
+    expect(evaluateExactCacheEligibility({ ...eligibleContext(), storePayloads: false })).toEqual({
+      eligible: false,
+      reason: 'store_payloads_disabled',
+    });
   });
 
   it('rejects when Cache-Control contains no-store', () => {
