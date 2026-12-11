@@ -85,9 +85,7 @@ describe('EmbeddingPool', () => {
 
     await pool.init();
 
-    await expect(
-      pool.embed('a'.repeat(500), { deadlineMs: 1 }),
-    ).rejects.toMatchObject({
+    await expect(pool.embed('a'.repeat(500), { deadlineMs: 1 })).rejects.toMatchObject({
       name: 'EmbeddingPoolError',
       code: 'DEADLINE_EXCEEDED',
     });
@@ -106,16 +104,12 @@ describe('EmbeddingPool', () => {
     const controller = new AbortController();
     controller.abort();
 
-    await expect(
-      pool.embed('hello', { signal: controller.signal }),
-    ).rejects.toMatchObject({
+    await expect(pool.embed('hello', { signal: controller.signal })).rejects.toMatchObject({
       name: 'EmbeddingPoolError',
       code: 'ABORTED',
     });
 
-    await expect(pool.embed('x'.repeat(51))).rejects.toBeInstanceOf(
-      EmbeddingPoolError,
-    );
+    await expect(pool.embed('x'.repeat(51))).rejects.toBeInstanceOf(EmbeddingPoolError);
   });
 
   it('rejects new requests after shutdown', async () => {

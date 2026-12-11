@@ -37,9 +37,7 @@ async function isValidExisting(filePath, expectedSha256) {
 }
 
 async function main() {
-  const targetDir = path.resolve(
-    process.env.SWITCHYARD_EMBEDDING_MODEL_DIR || DEFAULT_CACHE_DIR,
-  );
+  const targetDir = path.resolve(process.env.SWITCHYARD_EMBEDDING_MODEL_DIR || DEFAULT_CACHE_DIR);
 
   for (const file of MODEL_FILES) {
     const outPath = path.join(targetDir, file.relativePath);

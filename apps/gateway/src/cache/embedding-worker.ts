@@ -140,10 +140,9 @@ if (parentPort) {
     const req = msg as EmbedRequest;
     embed(req)
       .then((embedding) => {
-        parentPort?.postMessage(
-          { type: 'result', id: req.id, ok: true, embedding },
-          [embedding.buffer as ArrayBuffer],
-        );
+        parentPort?.postMessage({ type: 'result', id: req.id, ok: true, embedding }, [
+          embedding.buffer as ArrayBuffer,
+        ]);
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : 'Embedding inference failed';

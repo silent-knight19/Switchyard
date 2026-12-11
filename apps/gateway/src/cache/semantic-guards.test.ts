@@ -86,12 +86,14 @@ describe('evaluateSemanticEligibility', () => {
   });
 
   it('rejects when semanticCacheEnabled or storePayloads is not true', () => {
-    expect(
-      evaluateSemanticEligibility({ ...validCtx, semanticCacheEnabled: false }),
-    ).toEqual({ eligible: false, reason: 'semantic_cache_disabled' });
-    expect(
-      evaluateSemanticEligibility({ ...validCtx, storePayloads: false }),
-    ).toEqual({ eligible: false, reason: 'store_payloads_disabled' });
+    expect(evaluateSemanticEligibility({ ...validCtx, semanticCacheEnabled: false })).toEqual({
+      eligible: false,
+      reason: 'semantic_cache_disabled',
+    });
+    expect(evaluateSemanticEligibility({ ...validCtx, storePayloads: false })).toEqual({
+      eligible: false,
+      reason: 'store_payloads_disabled',
+    });
   });
 
   it('rejects when Cache-Control includes no-store', () => {
@@ -104,18 +106,21 @@ describe('evaluateSemanticEligibility', () => {
   });
 
   it('rejects multi-turn or non-text requests', () => {
-    expect(
-      evaluateSemanticEligibility({ ...validCtx, isSingleTurn: false }),
-    ).toEqual({ eligible: false, reason: 'multi_turn_not_supported' });
-    expect(
-      evaluateSemanticEligibility({ ...validCtx, isTextOnly: false }),
-    ).toEqual({ eligible: false, reason: 'non_text_payload' });
+    expect(evaluateSemanticEligibility({ ...validCtx, isSingleTurn: false })).toEqual({
+      eligible: false,
+      reason: 'multi_turn_not_supported',
+    });
+    expect(evaluateSemanticEligibility({ ...validCtx, isTextOnly: false })).toEqual({
+      eligible: false,
+      reason: 'non_text_payload',
+    });
   });
 
   it('rejects non-deterministic sampling', () => {
-    expect(
-      evaluateSemanticEligibility({ ...validCtx, temperature: 0.5 }),
-    ).toEqual({ eligible: false, reason: 'non_deterministic_sampling' });
+    expect(evaluateSemanticEligibility({ ...validCtx, temperature: 0.5 })).toEqual({
+      eligible: false,
+      reason: 'non_deterministic_sampling',
+    });
     expect(
       evaluateSemanticEligibility({
         ...validCtx,
@@ -150,12 +155,10 @@ describe('passesHardNegativeGuards', () => {
   });
 
   it('rejects differences in dates and monetary values', () => {
-    expect(
-      passesHardNegativeGuards('Report for 2026-01-15', 'Report for 2026-01-16'),
-    ).toBe(false);
-    expect(
-      passesHardNegativeGuards('Meeting on Jan 15, 2026', 'Meeting on Jan 16, 2026'),
-    ).toBe(false);
+    expect(passesHardNegativeGuards('Report for 2026-01-15', 'Report for 2026-01-16')).toBe(false);
+    expect(passesHardNegativeGuards('Meeting on Jan 15, 2026', 'Meeting on Jan 16, 2026')).toBe(
+      false,
+    );
     expect(passesHardNegativeGuards('Price is $100', 'Price is $200')).toBe(false);
     expect(passesHardNegativeGuards('Price is USD 50', 'Price is EUR 50')).toBe(false);
   });
@@ -183,9 +186,9 @@ describe('passesHardNegativeGuards', () => {
   });
 
   it('rejects differences in negation', () => {
-    expect(passesHardNegativeGuards('Include archived items', 'Do not include archived items')).toBe(
-      false,
-    );
+    expect(
+      passesHardNegativeGuards('Include archived items', 'Do not include archived items'),
+    ).toBe(false);
     expect(passesHardNegativeGuards('Never retry on 400', 'Retry on 400')).toBe(false);
     expect(passesHardNegativeGuards('Run with no cache', 'Run with cache')).toBe(false);
     expect(passesHardNegativeGuards('Deploy without tests', 'Deploy with tests')).toBe(false);
