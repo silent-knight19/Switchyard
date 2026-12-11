@@ -139,6 +139,7 @@ export async function registerAuthRoutes(
   app.get(
     '/api/auth/csrf',
     {
+      exposeHeadRoute: false,
       config: {
         authz: {
           principal: 'browser',
@@ -147,6 +148,17 @@ export async function registerAuthRoutes(
       },
     },
     async (req: FastifyRequest, reply: FastifyReply) => {
+      // Reissuing invalidates the current token. Require an explicit same-origin fetch
+      // so a navigation carrying a SameSite=Lax cookie cannot rotate it.
+      const fetchSite = req.headers['sec-fetch-site'];
+      const origin = req.headers.origin;
+      if (
+        req.headers['x-switchyard-csrf-request'] !== '1' ||
+        (fetchSite !== undefined && fetchSite !== 'same-origin') ||
+        (origin !== undefined && !validateOrigin(origin, trustedOrigin).valid)
+      ) {
+        return reply.code(403).send({ message: 'Same-origin CSRF token request required' });
+      }
       const secret = options.sessionService.extractSessionSecretFromCookieHeader(
         req.headers.cookie,
       );

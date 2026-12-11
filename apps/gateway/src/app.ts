@@ -48,7 +48,10 @@ export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
     disableRequestLogging: true,
   });
 
-  app.addHook('onRequest', async (_request, reply) => {
+  app.addHook('onRequest', async (request, reply) => {
+    if (request.url.startsWith('/api/') || request.url.startsWith('/v1/')) {
+      reply.header('Cache-Control', 'no-store');
+    }
     if (lifecycle.isFenced()) {
       return reply.code(503).send({ error: 'Gateway unavailable' });
     }

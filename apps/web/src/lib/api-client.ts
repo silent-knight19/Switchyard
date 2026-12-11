@@ -101,16 +101,31 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   return (await response.json()) as T;
 }
 
-export async function fetchSession(): Promise<AuthPrincipal> {
-  const principal = await apiFetch<AuthPrincipal>('/api/auth/me', { method: 'GET' });
-  if (principal.csrfToken) {
-    setCsrfToken(principal.csrfToken);
-  }
-  return principal;
+let sessionRestore: Promise<AuthPrincipal> | null = null;
+
+export function fetchSession(): Promise<AuthPrincipal> {
+  if (sessionRestore) return sessionRestore;
+
+  sessionRestore = (async () => {
+    const principal = await apiFetch<AuthPrincipal>('/api/auth/me', { method: 'GET' });
+    if (principal.csrfToken) {
+      setCsrfToken(principal.csrfToken);
+    } else {
+      await fetchCsrfToken();
+    }
+    return principal;
+  })().finally(() => {
+    sessionRestore = null;
+  });
+
+  return sessionRestore;
 }
 
 export async function fetchCsrfToken(): Promise<string> {
-  const res = await apiFetch<{ csrfToken: string }>('/api/auth/csrf', { method: 'GET' });
+  const res = await apiFetch<{ csrfToken: string }>('/api/auth/csrf', {
+    method: 'GET',
+    headers: { 'X-Switchyard-CSRF-Request': '1' },
+  });
   setCsrfToken(res.csrfToken);
   return res.csrfToken;
 }

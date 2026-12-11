@@ -324,6 +324,7 @@ describe('P5-F07: Playground DB & Admission Integration Suite', () => {
     });
     expect(streamRes.statusCode).toBe(200);
     expect(streamRes.headers['content-type']).toContain('text/event-stream');
+    expect(streamRes.headers['cache-control']).toBe('no-store, no-transform');
     expect(streamRes.body).toContain('data: [DONE]');
   });
 

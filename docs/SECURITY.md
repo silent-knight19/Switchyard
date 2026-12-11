@@ -804,3 +804,9 @@ content and 5 seconds per pending body read. The inactivity clock runs while rea
 so downstream backpressure does not count as provider inactivity. Protocol parsers enforce
 separate SSE and JSON limits. The HTTPS transport is available for the future provider adapter.
 The current chat route stays opt-in, synthetic, and loopback-only.
+
+## Browser response protections
+
+The web app denies framing and plugin content, restricts form submissions to its own origin, prevents base URL overrides, disables MIME sniffing, and omits referrer information. The Gateway defaults control-plane and application API responses to `Cache-Control: no-store`, including session tokens and tenant traces. Playground SSE uses `no-store, no-transform`. The deployment edge must preserve these policies.
+
+The CSRF reissue endpoint requires `X-Switchyard-CSRF-Request: 1` and a valid browser session. When supplied, Fetch Metadata and Origin must identify a same-origin request. The route does not accept HEAD. Ordinary cross-site navigations therefore cannot rotate a signed-in user's token. Keep cross-origin access to this endpoint disabled.
