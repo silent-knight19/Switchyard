@@ -1,0 +1,172 @@
+import {
+  ApiClientError,
+  type ApiErrorCode,
+  type AuthPrincipal,
+  type ObservabilityAggregates,
+  type UsageBudgetSummary,
+} from './types';
+
+let inMemoryCsrfToken: string | null = null;
+
+export function setCsrfToken(token: string | null): void {
+  inMemoryCsrfToken = token;
+}
+
+export function getCsrfToken(): string | null {
+  return inMemoryCsrfToken;
+}
+
+function mapStatusToErrorCode(status: number, bodyMessage?: string): ApiErrorCode {
+  if (status === 401) {
+    return 'UNAUTHORIZED';
+  }
+  if (status === 403) {
+    if (bodyMessage && bodyMessage.toLowerCase().includes('csrf')) {
+      return 'CSRF_ERROR';
+    }
+    return 'FORBIDDEN';
+  }
+  if (status === 429) {
+    return 'RATE_LIMITED';
+  }
+  if (status >= 500) {
+    return 'SERVER_ERROR';
+  }
+  return 'UNKNOWN';
+}
+
+async function parseErrorBody(response: Response): Promise<string> {
+  try {
+    const data = (await response.json()) as { message?: string; error?: string };
+    return data.message ?? data.error ?? `Request failed with status ${response.status}`;
+  } catch {
+    return `Request failed with status ${response.status}`;
+  }
+}
+
+export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  const isMutating =
+    method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+
+  const headers = new Headers(options.headers);
+  if (options.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  if (isMutating && inMemoryCsrfToken && !headers.has('X-CSRF-Token')) {
+    headers.set('X-CSRF-Token', inMemoryCsrfToken);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      method,
+      headers,
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new ApiClientError(
+      'Unable to reach the control plane. Check your network connection and try again.',
+      0,
+      'NETWORK_ERROR',
+    );
+  }
+
+  if (!response.ok) {
+    const message = await parseErrorBody(response);
+    const code = mapStatusToErrorCode(response.status, message);
+    throw new ApiClientError(message, response.status, code);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function fetchSession(): Promise<AuthPrincipal> {
+  const principal = await apiFetch<AuthPrincipal>('/api/auth/me', { method: 'GET' });
+  if (principal.csrfToken) {
+    setCsrfToken(principal.csrfToken);
+  }
+  return principal;
+}
+
+export async function fetchCsrfToken(): Promise<string> {
+  const res = await apiFetch<{ csrfToken: string }>('/api/auth/csrf', { method: 'GET' });
+  setCsrfToken(res.csrfToken);
+  return res.csrfToken;
+}
+
+export async function loginWithCredentials(
+  email: string,
+  password: string,
+): Promise<AuthPrincipal> {
+  let principal: AuthPrincipal;
+  try {
+    principal = await apiFetch<AuthPrincipal>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 401) {
+      throw new ApiClientError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
+    }
+    throw err;
+  }
+
+  if (principal.csrfToken) {
+    setCsrfToken(principal.csrfToken);
+  } else {
+    try {
+      await fetchCsrfToken();
+    } catch {
+      // CSRF token may be issued on /api/auth/me
+    }
+  }
+
+  return principal;
+}
+
+export async function logoutSession(): Promise<void> {
+  if (!inMemoryCsrfToken) {
+    try {
+      await fetchCsrfToken();
+    } catch {
+      // Proceed with logout attempt even if CSRF pre-fetch fails
+    }
+  }
+
+  try {
+    await apiFetch<void>('/api/auth/logout', { method: 'POST' });
+  } finally {
+    setCsrfToken(null);
+  }
+}
+
+export async function getUsageSummary(billingPeriod?: string): Promise<UsageBudgetSummary> {
+  const params = new URLSearchParams();
+  if (billingPeriod) {
+    params.set('billingPeriod', billingPeriod);
+  }
+  const query = params.toString();
+  return apiFetch<UsageBudgetSummary>(`/api/observability/usage${query ? `?${query}` : ''}`);
+}
+
+export async function getObservabilityAggregates(params?: {
+  from?: string;
+  to?: string;
+  bucket?: 'hour' | 'day';
+}): Promise<ObservabilityAggregates> {
+  const search = new URLSearchParams();
+  if (params?.from) search.set('from', params.from);
+  if (params?.to) search.set('to', params.to);
+  if (params?.bucket) search.set('bucket', params.bucket);
+  const query = search.toString();
+  return apiFetch<ObservabilityAggregates>(
+    `/api/observability/aggregates${query ? `?${query}` : ''}`,
+  );
+}

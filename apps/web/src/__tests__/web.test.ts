@@ -1,25 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { GET } from '../app/health/ready/route.js';
-import HomePage from '../app/page.js';
+import { GET } from '../app/health/ready/route';
+import HomePage from '../app/page';
+import { ControlPlaneApp } from '../components/ControlPlaneApp';
 
-describe('apps/web: Minimal Next.js Web Runtime', () => {
-  it('1. Root route HomePage renders expected application shell title and disclaimer', () => {
+describe('apps/web: Control Plane Web Runtime', () => {
+  it('1. Root route HomePage renders ControlPlaneApp shell', () => {
     const page = HomePage();
     expect(page).toBeDefined();
-
-    // Verify application shell title
-    const header = page.props.children[0];
-    const h1 = header.props.children[0];
-    expect(h1.props.children).toBe('Switchyard — AI Inference Gateway Control Plane');
-
-    // Verify deferred dashboard notice
-    const section = page.props.children[1];
-    const p = section.props.children[1];
-    expect(p.props.children).toContain(
-      'Control Plane and interactive dashboard capabilities are scheduled for Phase 4',
-    );
+    expect(page.type).toBe(ControlPlaneApp);
   });
 
   it('2. /health/ready returns status ready, service web, and valid ISO timestamp', async () => {
@@ -37,14 +27,13 @@ describe('apps/web: Minimal Next.js Web Runtime', () => {
     expect(body.service).toBe('web');
     expect(new Date(body.timestamp).toISOString()).toBe(body.timestamp);
 
-    // Invariant: Do not describe Gateway, PostgreSQL, or Redis as healthy merely because Next.js is running
     expect(body.dependencies).toBeUndefined();
     expect(JSON.stringify(body)).not.toContain('database');
     expect(JSON.stringify(body)).not.toContain('redis');
     expect(JSON.stringify(body)).not.toContain('gateway');
   });
 
-  it('3. Verifies no sensitive credentials, KEKs, or provider secrets in web source', () => {
+  it('3. Verifies no sensitive credentials, KEKs, provider secrets, or browser storage in web source', () => {
     const srcDir = path.resolve(__dirname, '..');
     const readDirRecursive = (dir: string): string[] => {
       let results: string[] = [];
@@ -78,6 +67,8 @@ describe('apps/web: Minimal Next.js Web Runtime', () => {
       /switchyard_app_password/,
       /POSTGRES_PASSWORD/,
       /REDIS_PASSWORD/,
+      /localStorage/,
+      /sessionStorage/,
     ];
 
     for (const file of files) {
@@ -88,13 +79,19 @@ describe('apps/web: Minimal Next.js Web Runtime', () => {
     }
   });
 
-  it('4. Verifies no privileged management or admin routes exist in apps/web', () => {
-    const appDir = path.resolve(__dirname, '../app');
-    const appEntries = fs.readdirSync(appDir);
-    const forbiddenRouteNames = ['admin', 'manage', 'api', 'dashboard', 'settings', 'keys'];
-
-    for (const entry of appEntries) {
-      expect(forbiddenRouteNames).not.toContain(entry.toLowerCase());
-    }
+  it('4. next.config.mjs configures same-origin /api/* rewrites to gateway', async () => {
+    const configMod = (await import('../../next.config.mjs')) as {
+      default: {
+        rewrites?: () => Promise<Array<{ source: string; destination: string }>>;
+      };
+    };
+    expect(typeof configMod.default.rewrites).toBe('function');
+    const rewrites = await configMod.default.rewrites!();
+    expect(rewrites).toEqual([
+      {
+        source: '/api/:path*',
+        destination: 'http://127.0.0.1:3000/api/:path*',
+      },
+    ]);
   });
 });
