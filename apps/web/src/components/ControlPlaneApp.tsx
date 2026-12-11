@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from './AuthProvider';
 import { DashboardOverview } from './DashboardOverview';
 import { LoginForm } from './LoginForm';
 import { OrgSettingsPanel } from './OrgSettingsPanel';
+import { PlaygroundPanel } from './PlaygroundPanel';
 import { ProviderKeysPanel } from './ProviderKeysPanel';
 import { TracesExplorerPanel } from './TracesExplorerPanel';
 import { VirtualKeysPanel } from './VirtualKeysPanel';
@@ -61,6 +62,8 @@ function ControlPlaneContent() {
     >
       {activeSection === 'overview' ? (
         <DashboardOverview />
+      ) : activeSection === 'playground' ? (
+        <PlaygroundPanel />
       ) : activeSection === 'traces' ? (
         <TracesExplorerPanel />
       ) : activeSection === 'virtual-keys' ? (
