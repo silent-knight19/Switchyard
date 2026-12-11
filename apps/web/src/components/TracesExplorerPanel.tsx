@@ -312,6 +312,7 @@ export function TracesExplorerPanel() {
                   <tr>
                     <th scope="col">Request ID</th>
                     <th scope="col">Status</th>
+                    <th scope="col">Cache</th>
                     <th scope="col">Provider / Model</th>
                     <th scope="col">Attempts</th>
                     <th scope="col">TTFT / Latency</th>
@@ -325,6 +326,9 @@ export function TracesExplorerPanel() {
                       <td className="mono">{item.requestId.slice(0, 12)}…</td>
                       <td>
                         <span className="role-badge">{item.status}</span>
+                      </td>
+                      <td>
+                        <span className="role-badge">{item.cacheStatus}</span>
                       </td>
                       <td>
                         <span className="mono">
@@ -396,6 +400,12 @@ export function TracesExplorerPanel() {
                   <dt>Status / HTTP</dt>
                   <dd>
                     {detail.status} ({detail.httpStatus ?? '—'})
+                  </dd>
+                </div>
+                <div className="metric-row">
+                  <dt>Cache Status</dt>
+                  <dd>
+                    <span className="role-badge">{detail.cacheStatus}</span>
                   </dd>
                 </div>
                 <div className="metric-row">
