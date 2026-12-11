@@ -4,7 +4,7 @@ export interface AuthPrincipal {
   userId: string;
   orgId: string;
   orgName?: string;
-  email: string;
+  email?: string;
   role: UserRole;
   csrfToken?: string;
 }
@@ -88,79 +88,53 @@ export class ApiClientError extends Error {
   }
 }
 
-export type PrivacyPolicyMode = 'none' | 'redact_pii' | 'zero_retention';
-
 export type CacheStatus = 'miss' | 'exact_hit' | 'semantic_hit' | 'bypass';
 
 export interface VirtualKeyPolicy {
-  modelAllowlist: string[];
-  rpmLimit: number | null;
-  tpmLimit: number | null;
-  maxConcurrentStreams: number | null;
-  privacyPolicy: PrivacyPolicyMode;
-  exactCacheEnabled?: boolean;
-  semanticCacheEnabled?: boolean;
-  storePayloads?: boolean;
-  cacheEnabled?: false;
+  allowedModels: string[];
+  rpmLimit: number;
+  tpmLimit: number;
+  concurrentStreamLimit: number;
+  exactCacheEnabled: boolean;
+  semanticCacheEnabled: boolean;
+  piiRedactionEnabled: boolean;
+  storePayloads: boolean;
 }
 
-export interface VirtualKeyItem {
+export interface VirtualKeyItem extends VirtualKeyPolicy {
   id: string;
-  label: string;
-  keyHint: string;
-  status: 'active' | 'revoked';
+  name: string;
+  keyPrefix: string;
   createdAt: string;
-  revokedAt?: string | null;
-  policy: VirtualKeyPolicy;
+  revokedAt: string | null;
 }
 
-export interface CreateVirtualKeyRequest {
-  label: string;
-  modelAllowlist?: string[];
-  rpmLimit?: number | null;
-  tpmLimit?: number | null;
-  maxConcurrentStreams?: number | null;
-  privacyPolicy?: PrivacyPolicyMode;
-  exactCacheEnabled?: boolean;
-  semanticCacheEnabled?: boolean;
+export type CreateVirtualKeyResponse = VirtualKeyItem & { rawKey: string };
+
+export interface KeyPage<T> {
+  items: T[];
+  nextCursor: string | null;
 }
-
-export interface CreateVirtualKeyResponse {
-  key: VirtualKeyItem;
-  plaintextKey: string;
-}
-
-export type ProviderId = 'openai' | 'anthropic' | 'google' | 'azure_openai';
-
-export type CredentialStatus = 'configured' | 'disabled' | 'verified';
 
 export interface ProviderCredentialItem {
   id: string;
-  provider: ProviderId;
+  provider: string;
   label: string;
-  maskedHint: string;
-  status: CredentialStatus;
+  keyHint: string;
+  isActive: boolean;
   createdAt: string;
-  updatedAt?: string;
 }
 
-export interface CreateProviderCredentialRequest {
-  provider: ProviderId;
+export interface ProviderCredentialInput {
   label: string;
-  apiKey: string;
-}
-
-export interface UpdateProviderCredentialRequest {
-  label?: string;
-  apiKey?: string;
-  status?: 'configured' | 'disabled';
+  credential: string;
 }
 
 export interface OrgSettings {
-  orgId: string;
-  orgName: string;
+  id: string;
+  name: string;
   monthlyBudgetMicrodollars: string;
-  billingPeriod: string;
+  createdAt: string;
 }
 
 export interface OrgUserItem {

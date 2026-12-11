@@ -61,12 +61,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await logoutSession();
-    } finally {
-      setPrincipal(null);
-      setCsrfToken(null);
-      setErrorMessage(null);
-      setStatus('unauthenticated');
+    } catch (error) {
+      if (!(error instanceof ApiClientError) || error.code !== 'UNAUTHORIZED') throw error;
     }
+    setPrincipal(null);
+    setCsrfToken(null);
+    setErrorMessage(null);
+    setStatus('unauthenticated');
   }, []);
 
   const markSessionExpired = useCallback(() => {

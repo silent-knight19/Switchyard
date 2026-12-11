@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { getOrgSettings, listOrgUsers, updateOrgBudget, updateUserRole } from '../lib/api-client';
 import { formatMicrodollars } from '../lib/format';
 import { ApiClientError, type OrgSettings, type OrgUserItem, type UserRole } from '../lib/types';
+import { PageHeading, Status } from './WorkspaceUi';
 import { useAuth } from './AuthProvider';
 
 export function usdToMicrodollarsString(usdInput: string): string | null {
@@ -67,7 +68,7 @@ export function OrgSettingsPanel() {
       const updated = await updateOrgBudget(microdollars);
       setSettings(updated);
       setBudgetUsd('');
-      setNotice('Monthly budget updated in canonical ledger.');
+      setNotice('Monthly budget updated.');
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'UNAUTHORIZED') {
         markSessionExpired();
@@ -111,18 +112,11 @@ export function OrgSettingsPanel() {
   }
 
   return (
-    <section aria-labelledby="org-settings-heading">
-      <div className="page-header">
-        <div>
-          <h1 id="org-settings-heading" className="page-title">
-            Organization Settings
-          </h1>
-          <p className="page-subtitle">
-            Manage canonical monthly budget limits and organization member roles
-          </p>
-        </div>
-      </div>
-
+    <section aria-label="Workspace settings">
+      <PageHeading
+        title="Workspace settings"
+        description="Set a monthly spending limit and manage member access."
+      />
       {error ? (
         <div className="alert alert-error" role="alert">
           {error}
@@ -130,30 +124,28 @@ export function OrgSettingsPanel() {
       ) : null}
 
       {notice ? (
-        <div className="alert alert-warning" role="status">
+        <div className="alert alert-success" role="status">
           {notice}
         </div>
       ) : null}
 
-      <div className="panel-grid" style={{ marginBottom: '1rem' }}>
+      <div className="settings-layout" style={{ marginBottom: '1rem' }}>
         <article className="card panel">
           <div className="panel-header">
-            <h2 className="panel-title">Monthly Budget</h2>
-            {settings ? <span className="panel-meta">Period {settings.billingPeriod}</span> : null}
+            <h2 className="panel-title">Monthly budget</h2>
           </div>
           {settings ? (
-            <p className="kpi-value" style={{ marginBottom: '1rem' }}>
-              {formatMicrodollars(settings.monthlyBudgetMicrodollars)}
-            </p>
+            <p className="budget-value">{formatMicrodollars(settings.monthlyBudgetMicrodollars)}</p>
           ) : null}
           <form onSubmit={handleBudgetSubmit} className="auth-form">
             <div className="field">
               <label htmlFor="org-budget-usd" className="field-label">
-                New Monthly Budget (USD)
+                New monthly budget (USD)
               </label>
               <input
                 id="org-budget-usd"
                 className="field-input"
+                inputMode="decimal"
                 value={budgetUsd}
                 onChange={(e) => setBudgetUsd(e.target.value)}
                 placeholder="500.00"
@@ -162,7 +154,7 @@ export function OrgSettingsPanel() {
             </div>
             <div>
               <button type="submit" className="btn btn-primary" disabled={savingBudget}>
-                {savingBudget ? 'Updating…' : 'Update Budget'}
+                {savingBudget ? 'Updating…' : 'Update budget'}
               </button>
             </div>
           </form>
@@ -170,20 +162,20 @@ export function OrgSettingsPanel() {
 
         <article className="card panel">
           <div className="panel-header">
-            <h2 className="panel-title">Organization Identity</h2>
+            <h2 className="panel-title">Workspace details</h2>
           </div>
           {settings ? (
             <dl className="metric-list">
               <div className="metric-row">
                 <dt>Name</dt>
-                <dd>{settings.orgName}</dd>
+                <dd>{settings.name}</dd>
               </div>
               <div className="metric-row">
                 <dt>Organization ID</dt>
-                <dd className="mono">{settings.orgId}</dd>
+                <dd className="mono">{settings.id}</dd>
               </div>
               <div className="metric-row">
-                <dt>Active Admins</dt>
+                <dt>Administrators</dt>
                 <dd>{adminCount}</dd>
               </div>
             </dl>
@@ -195,7 +187,7 @@ export function OrgSettingsPanel() {
 
       <article className="card panel">
         <div className="panel-header">
-          <h2 className="panel-title">Users &amp; Roles</h2>
+          <h2 className="panel-title">Members</h2>
           <span className="panel-meta">{users.length} members</span>
         </div>
         {loading ? (
@@ -220,7 +212,7 @@ export function OrgSettingsPanel() {
                     <tr key={user.id}>
                       <td>{user.email}</td>
                       <td>
-                        <span className="role-badge">{user.role}</span>
+                        <Status value={user.role} />
                       </td>
                       <td>
                         <button

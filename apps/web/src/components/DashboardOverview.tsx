@@ -15,6 +15,7 @@ import {
   type UsageBudgetSummary,
 } from '../lib/types';
 import { useAuth } from './AuthProvider';
+import { PageHeading } from './WorkspaceUi';
 
 interface DashboardData {
   usage: UsageBudgetSummary;
@@ -52,218 +53,214 @@ export function DashboardOverview() {
     void loadData();
   }, [loadData]);
 
-  if (loading && !data) {
-    return (
-      <section aria-label="Loading dashboard overview" aria-busy="true">
-        <div className="page-header">
-          <div className="skeleton skeleton-title" />
-          <div className="skeleton skeleton-pill" />
-        </div>
-        <div className="kpi-grid">
-          {Array.from({ length: 4 }).map((_, idx) => (
-            <div key={idx} className="card skeleton-card">
-              <div className="skeleton skeleton-label" />
-              <div className="skeleton skeleton-value" />
-              <div className="skeleton skeleton-meta" />
-            </div>
-          ))}
-        </div>
-        <div className="panel-grid">
-          <div className="card skeleton-panel" />
-          <div className="card skeleton-panel" />
-        </div>
-      </section>
-    );
-  }
-
-  if (error) {
-    return (
-      <section className="state-card" role="alert">
-        <h2 className="state-title">Unable to load dashboard metrics</h2>
-        <p className="state-description">{error}</p>
-        <button type="button" className="btn btn-primary" onClick={() => void loadData()}>
-          Retry
-        </button>
-      </section>
-    );
-  }
-
-  if (!data) {
-    return null;
-  }
-
-  const { usage, aggregates } = data;
-  const totalRequests = aggregates.totalRequests;
-  const failureRate = totalRequests > 0 ? aggregates.failedRequests / totalRequests : null;
-  const isEmptyOrg =
-    totalRequests === 0 &&
-    usage.logicalRequestCount === 0 &&
-    usage.canonicalSpendMicrodollars === '0';
-
-  const maxBucketTotal = Math.max(1, ...aggregates.timeBuckets.map((b) => b.totalRequests));
+  const usage = data?.usage;
+  const aggregates = data?.aggregates;
+  const buckets = aggregates?.timeBuckets ?? [];
+  const maxBucketTotal = Math.max(1, ...buckets.map((item) => item.totalRequests));
 
   return (
-    <section aria-labelledby="overview-heading">
-      <div className="page-header">
-        <div>
-          <h1 id="overview-heading" className="page-title">
-            Overview
-          </h1>
-          <p className="page-subtitle">
-            Billing period {usage.billingPeriod} · Canonical ledger &amp; gateway telemetry
-          </p>
-        </div>
-
-        <div className="toolbar" role="group" aria-label="Time bucket granularity">
-          <button
-            type="button"
-            className={`btn btn-sm ${bucket === 'hour' ? 'btn-primary' : 'btn-secondary'}`}
-            aria-pressed={bucket === 'hour'}
-            onClick={() => setBucket('hour')}
-          >
-            Hourly
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${bucket === 'day' ? 'btn-primary' : 'btn-secondary'}`}
-            aria-pressed={bucket === 'day'}
-            onClick={() => setBucket('day')}
-          >
-            Daily
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => void loadData()}
-            disabled={loading}
-          >
-            {loading ? 'Refreshing…' : 'Refresh'}
+    <section aria-busy={loading}>
+      <PageHeading
+        title="Overview"
+        description="Traffic, spend, and request outcomes across this workspace."
+      >
+        <a href="#playground" className="btn btn-primary">
+          Open Playground <span aria-hidden="true">↗</span>
+        </a>
+      </PageHeading>
+      {error && (
+        <div className="alert alert-error" role="alert">
+          {error}{' '}
+          <button type="button" className="btn btn-ghost" onClick={() => void loadData()}>
+            Retry
           </button>
         </div>
-      </div>
-
-      <div className="kpi-grid">
-        <article className="card kpi-card">
-          <h2 className="kpi-label">Monthly Budget</h2>
-          <p className="kpi-value">{formatMicrodollars(usage.monthlyBudgetMicrodollars)}</p>
-          <p className="kpi-meta">Period {usage.billingPeriod}</p>
-        </article>
-
-        <article className="card kpi-card">
-          <h2 className="kpi-label">Canonical Spend</h2>
-          <p className="kpi-value">{formatMicrodollars(usage.canonicalSpendMicrodollars)}</p>
-          <p className="kpi-meta">
-            Confirmed {formatMicrodollars(usage.confirmedBaseCostMicrodollars)} · Est.{' '}
-            {formatMicrodollars(usage.estimatedBaseCostMicrodollars)}
-          </p>
-        </article>
-
-        <article className="card kpi-card">
-          <h2 className="kpi-label">Remaining Budget</h2>
-          <p className="kpi-value">{formatMicrodollars(usage.remainingBudgetMicrodollars)}</p>
-          <p className="kpi-meta">
-            Adjustments {formatMicrodollars(usage.costAdjustmentsMicrodollars)}
-          </p>
-        </article>
-
-        <article className="card kpi-card">
-          <h2 className="kpi-label">Request Volume</h2>
-          <p className="kpi-value">{formatNumber(totalRequests)}</p>
-          <p className="kpi-meta">
-            Failure rate {formatPercent(failureRate)} ({formatNumber(aggregates.failedRequests)}{' '}
-            failed)
-          </p>
-        </article>
-      </div>
-
-      {isEmptyOrg ? (
-        <div className="state-card empty-state">
-          <h2 className="state-title">No inference traffic recorded yet</h2>
-          <p className="state-description">
-            Once your organization sends requests through the Switchyard gateway, canonical spend,
-            provider distribution, TTFT, and latency percentiles will appear here.
-          </p>
-        </div>
-      ) : (
-        <div className="panel-grid">
-          <article className="card panel">
-            <div className="panel-header">
-              <h2 className="panel-title">Request Volume Over Time</h2>
-              <span className="panel-meta">
-                {aggregates.timeBuckets.length} {bucket === 'hour' ? 'hours' : 'days'}
-              </span>
+      )}
+      {loading && !data ? (
+        <p className="state-card" role="status">
+          Loading workspace metrics…
+        </p>
+      ) : null}
+      {usage && aggregates && (
+        <>
+          <dl className="ledger-strip">
+            <div>
+              <dt>Spend this month</dt>
+              <dd>{formatMicrodollars(usage.canonicalSpendMicrodollars)}</dd>
+              <small>{usage.billingPeriod} · USD</small>
             </div>
+            <div>
+              <dt>Budget remaining</dt>
+              <dd>{formatMicrodollars(usage.remainingBudgetMicrodollars)}</dd>
+              <small>of {formatMicrodollars(usage.monthlyBudgetMicrodollars)} monthly limit</small>
+            </div>
+            <div>
+              <dt>Requests</dt>
+              <dd>{formatNumber(aggregates.totalRequests)}</dd>
+              <small>{formatNumber(aggregates.failedRequests)} failed in this window</small>
+            </div>
+            <div>
+              <dt>First token · p95</dt>
+              <dd>{formatLatencyMs(aggregates.p95TtftMs)}</dd>
+              <small>Total latency · {formatLatencyMs(aggregates.p95TotalLatencyMs)} p95</small>
+            </div>
+          </dl>
 
-            {aggregates.timeBuckets.length === 0 ? (
-              <p className="empty-inline">No time-series buckets in this window.</p>
-            ) : (
-              <div className="timeseries" role="img" aria-label="Request volume time series">
-                {aggregates.timeBuckets.map((item) => {
-                  const totalPct = Math.round((item.totalRequests / maxBucketTotal) * 100);
-                  const failedPct =
-                    item.totalRequests > 0
-                      ? Math.round((item.failedRequests / item.totalRequests) * 100)
-                      : 0;
-                  return (
-                    <div key={item.bucketStart} className="ts-col">
-                      <div
-                        className="ts-bar-track"
-                        title={`${formatBucketLabel(item.bucketStart, bucket)}: ${item.totalRequests} total, ${item.failedRequests} failed`}
-                      >
-                        <div className="ts-bar-fill" style={{ height: `${totalPct}%` }}>
-                          {failedPct > 0 ? (
-                            <div className="ts-bar-failed" style={{ height: `${failedPct}%` }} />
-                          ) : null}
-                        </div>
+          <div className="overview-grid">
+            <article className="traffic-panel">
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">Request traffic</h2>
+                  <p className="panel-meta">
+                    UTC · {aggregates.from.slice(0, 10)} to {aggregates.to.slice(0, 10)}
+                  </p>
+                </div>
+                <div className="toolbar" aria-label="Traffic resolution" role="group">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    aria-pressed={bucket === 'hour'}
+                    onClick={() => setBucket('hour')}
+                  >
+                    Hourly
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    aria-pressed={bucket === 'day'}
+                    onClick={() => setBucket('day')}
+                  >
+                    Daily
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={loading}
+                    onClick={() => void loadData()}
+                  >
+                    Refresh
+                  </button>
+                </div>
+              </div>
+              {aggregates.totalRequests === 0 ? (
+                <div className="traffic-empty">
+                  <div>
+                    <h3>No requests in this window</h3>
+                    <p>Send a prompt in Playground to see your first request here.</p>
+                    <a href="#setup">Follow the setup guide ↗</a>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <figure className="traffic-figure">
+                    <div className="traffic-axis" aria-hidden="true">
+                      <div className="traffic-ticks">
+                        <span>{formatNumber(maxBucketTotal)}</span>
+                        <span>0</span>
                       </div>
-                      <span className="ts-label">
-                        {formatBucketLabel(item.bucketStart, bucket)}
-                      </span>
+                      <div className="traffic-chart">
+                        {buckets.map((item) => (
+                          <div
+                            className="traffic-column"
+                            key={item.bucketStart}
+                            title={`${formatBucketLabel(item.bucketStart, bucket)} · ${item.totalRequests} requests · ${item.failedRequests} failed`}
+                          >
+                            <div
+                              className="traffic-bar"
+                              style={{ height: `${(item.totalRequests / maxBucketTotal) * 100}%` }}
+                            >
+                              {item.failedRequests > 0 && (
+                                <i
+                                  style={{
+                                    height: `${(item.failedRequests / item.totalRequests) * 100}%`,
+                                  }}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  );
-                })}
+                    <figcaption>
+                      <span>
+                        {buckets[0] ? formatBucketLabel(buckets[0].bucketStart, bucket) : ''}
+                      </span>
+                      <span>
+                        {buckets.length
+                          ? formatBucketLabel(buckets[buckets.length - 1]!.bucketStart, bucket)
+                          : ''}
+                      </span>
+                    </figcaption>
+                  </figure>
+                  <div className="traffic-legend" aria-hidden="true">
+                    <span>Other requests</span>
+                    <span>Failed</span>
+                  </div>
+                  <details className="traffic-data">
+                    <summary>View traffic data</summary>
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">UTC</th>
+                          <th scope="col">Requests</th>
+                          <th scope="col">Failed</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {buckets.map((item) => (
+                          <tr key={item.bucketStart}>
+                            <th scope="row">{formatBucketLabel(item.bucketStart, bucket)}</th>
+                            <td>{formatNumber(item.totalRequests)}</td>
+                            <td>{formatNumber(item.failedRequests)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </details>
+                </>
+              )}
+            </article>
+            <article className="data-section summary-panel">
+              <div className="panel-header">
+                <h2 className="panel-title">Cost and latency</h2>
               </div>
-            )}
-          </article>
+              <dl className="metric-list">
+                <div className="metric-row">
+                  <dt>Confirmed cost</dt>
+                  <dd>{formatMicrodollars(usage.confirmedBaseCostMicrodollars)}</dd>
+                </div>
+                <div className="metric-row">
+                  <dt>Estimated cost</dt>
+                  <dd>{formatMicrodollars(usage.estimatedBaseCostMicrodollars)}</dd>
+                </div>
+                <div className="metric-row">
+                  <dt>Adjustments</dt>
+                  <dd>{formatMicrodollars(usage.costAdjustmentsMicrodollars)}</dd>
+                </div>
+                <div className="metric-row">
+                  <dt>Success rate</dt>
+                  <dd>{formatPercent(aggregates.successRate)}</dd>
+                </div>
+                <div className="metric-row">
+                  <dt>First token · p50</dt>
+                  <dd>{formatLatencyMs(aggregates.p50TtftMs)}</dd>
+                </div>
+                <div className="metric-row">
+                  <dt>Total latency · p50</dt>
+                  <dd>{formatLatencyMs(aggregates.p50TotalLatencyMs)}</dd>
+                </div>
+              </dl>
+            </article>
+          </div>
 
-          <article className="card panel">
+          <article className="data-section">
             <div className="panel-header">
-              <h2 className="panel-title">Latency &amp; TTFT Summary</h2>
-              <span className="panel-meta">Milliseconds / Seconds</span>
+              <h2 className="panel-title">Traffic by provider</h2>
+              <a className="text-link" href="#traces">
+                Inspect requests ↗
+              </a>
             </div>
-            <dl className="metric-list">
-              <div className="metric-row">
-                <dt>p50 TTFT</dt>
-                <dd>{formatLatencyMs(aggregates.p50TtftMs)}</dd>
-              </div>
-              <div className="metric-row">
-                <dt>p95 TTFT</dt>
-                <dd>{formatLatencyMs(aggregates.p95TtftMs)}</dd>
-              </div>
-              <div className="metric-row">
-                <dt>p50 Total Latency</dt>
-                <dd>{formatLatencyMs(aggregates.p50TotalLatencyMs)}</dd>
-              </div>
-              <div className="metric-row">
-                <dt>p95 Total Latency</dt>
-                <dd>{formatLatencyMs(aggregates.p95TotalLatencyMs)}</dd>
-              </div>
-              <div className="metric-row">
-                <dt>Success Rate</dt>
-                <dd>{formatPercent(aggregates.successRate)}</dd>
-              </div>
-            </dl>
-          </article>
-
-          <article className="card panel panel-wide">
-            <div className="panel-header">
-              <h2 className="panel-title">Provider Distribution</h2>
-              <span className="panel-meta">{aggregates.providerDistribution.length} providers</span>
-            </div>
-
-            {aggregates.providerDistribution.length === 0 ? (
-              <p className="empty-inline">No provider traffic in this window.</p>
-            ) : (
+            {aggregates.providerDistribution.length ? (
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
@@ -276,24 +273,29 @@ export function DashboardOverview() {
                     </tr>
                   </thead>
                   <tbody>
-                    {aggregates.providerDistribution.map((prov) => {
-                      const share = totalRequests > 0 ? prov.requestCount / totalRequests : 0;
-                      return (
-                        <tr key={prov.provider}>
-                          <td className="mono">{prov.provider}</td>
-                          <td>{formatNumber(prov.requestCount)}</td>
-                          <td>{formatNumber(prov.completedCount)}</td>
-                          <td>{formatNumber(prov.failedCount)}</td>
-                          <td>{formatPercent(share)}</td>
-                        </tr>
-                      );
-                    })}
+                    {aggregates.providerDistribution.map((provider) => (
+                      <tr key={provider.provider}>
+                        <th scope="row">{provider.provider}</th>
+                        <td>{formatNumber(provider.requestCount)}</td>
+                        <td>{formatNumber(provider.completedCount)}</td>
+                        <td>{formatNumber(provider.failedCount)}</td>
+                        <td>
+                          {formatPercent(
+                            aggregates.totalRequests
+                              ? provider.requestCount / aggregates.totalRequests
+                              : null,
+                          )}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
+            ) : (
+              <p className="empty-inline">Provider activity appears after a request runs.</p>
             )}
           </article>
-        </div>
+        </>
       )}
     </section>
   );
