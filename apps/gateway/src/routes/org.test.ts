@@ -8,7 +8,9 @@ vi.mock('../db/tenant.js', () => ({
   withTenant: async (
     pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> },
     _orgId: string,
-    fn: (client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => Promise<unknown>,
+    fn: (client: {
+      query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+    }) => Promise<unknown>,
   ) => fn(pool),
 }));
 
@@ -54,7 +56,9 @@ function createMockSessionService(role: 'admin' | 'member' = 'admin') {
 
 function createMockPool(queryImpl: (sql: string, params?: unknown[]) => { rows: unknown[] }) {
   return {
-    query: vi.fn().mockImplementation(async (sql: string, params?: unknown[]) => queryImpl(sql, params)),
+    query: vi
+      .fn()
+      .mockImplementation(async (sql: string, params?: unknown[]) => queryImpl(sql, params)),
   };
 }
 

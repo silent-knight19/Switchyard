@@ -1,8 +1,18 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { NormalizedProviderReply, ProviderStreamEvent } from '@switchyard/shared';
+import type pg from 'pg';
+import {
+  GEMINI_FLASH_LITE_MODEL,
+  GROQ_LLAMA_70B_MODEL,
+  MOCK_DETERMINISTIC_MODEL,
+  MOCK_FALLBACK_MODEL,
+  OPENAI_CHAT_MODEL,
+  type NormalizedProviderReply,
+  type ProviderStreamEvent,
+} from '@switchyard/shared';
 import type { AppInstance } from '../app.js';
-import type { BrowserPrincipal } from '../auth/authorization.js';
+import type { BrowserPrincipal, VirtualKeyPolicy } from '../auth/authorization.js';
+import { withTenant } from '../db/tenant.js';
 import type { OpenSyntheticResponse } from '../proxy/chat-transport.js';
 import {
   forwardProviderStream,
@@ -10,12 +20,32 @@ import {
   withAbort,
   writeWithBackpressure,
 } from '../proxy/response-transport.js';
-import { upstreamLimits } from '../providers/https-transport.js';
+import { upstreamLimits, UpstreamTransportError } from '../providers/https-transport.js';
+import { ProviderCredentialUnavailable } from '../providers/openai-credential.js';
 import {
   AdmissionRejectedError,
   type AdmissionOrchestrator,
 } from '../services/admission-orchestrator.js';
 import { PolicyError } from '../policies/ip-throttle.js';
+
+export const PLAYGROUND_ALLOWED_MODELS: readonly string[] = [
+  MOCK_DETERMINISTIC_MODEL.modelId,
+  MOCK_FALLBACK_MODEL.modelId,
+  OPENAI_CHAT_MODEL.modelId,
+  GEMINI_FLASH_LITE_MODEL.modelId,
+  GROQ_LLAMA_70B_MODEL.modelId,
+];
+
+export const PLAYGROUND_KEY_POLICY: VirtualKeyPolicy = {
+  allowedModels: PLAYGROUND_ALLOWED_MODELS,
+  rpmLimit: 60,
+  tpmLimit: 100_000,
+  concurrentStreamLimit: 4,
+  exactCacheEnabled: false,
+  semanticCacheEnabled: false,
+  piiRedactionEnabled: false,
+  storePayloads: false,
+};
 
 export interface PlaygroundChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -45,22 +75,104 @@ export interface PlaygroundRoutesOptions {
   handler?: PlaygroundChatHandler;
   admission?: Pick<AdmissionOrchestrator, 'admitAndDispatch'>;
   open?: OpenSyntheticResponse;
+  pool?: pg.Pool;
+}
+
+async function withPlaygroundAuthorization<T>(
+  pool: pg.Pool | undefined,
+  principal: BrowserPrincipal,
+  fn: (virtualKeyId: string) => Promise<T>,
+): Promise<T> {
+  const virtualKeyId = randomUUID();
+  if (!pool) {
+    return fn(virtualKeyId);
+  }
+
+  // Non-gw_live_ prefix and unrecoverable random digest prevent data-plane bearer reuse.
+  const keyPrefix = `pg_ephem_${randomBytes(6).toString('base64url')}`;
+  const keyHash = randomBytes(32);
+  const keyName = `playground:${principal.userId}`.slice(0, 255);
+
+  await withTenant(pool, principal.orgId, async (client) => {
+    await client.query(
+      `INSERT INTO public.virtual_keys (
+         id,
+         org_id,
+         name,
+         key_prefix,
+         key_hash,
+         allowed_models,
+         rpm_limit,
+         tpm_limit,
+         concurrent_stream_limit,
+         exact_cache_enabled,
+         semantic_cache_enabled,
+         pii_redaction_enabled,
+         store_payloads,
+         revoked_at
+       ) VALUES (
+         $1, $2, $3, $4, $5,
+         $6, $7, $8, $9,
+         $10, $11, $12,
+         $13, NULL
+       )`,
+      [
+        virtualKeyId,
+        principal.orgId,
+        keyName,
+        keyPrefix,
+        keyHash,
+        [...PLAYGROUND_KEY_POLICY.allowedModels],
+        PLAYGROUND_KEY_POLICY.rpmLimit,
+        PLAYGROUND_KEY_POLICY.tpmLimit,
+        PLAYGROUND_KEY_POLICY.concurrentStreamLimit,
+        PLAYGROUND_KEY_POLICY.exactCacheEnabled,
+        PLAYGROUND_KEY_POLICY.semanticCacheEnabled,
+        PLAYGROUND_KEY_POLICY.piiRedactionEnabled,
+        PLAYGROUND_KEY_POLICY.storePayloads,
+      ],
+    );
+  });
+
+  try {
+    return await fn(virtualKeyId);
+  } finally {
+    await withTenant(pool, principal.orgId, async (client) => {
+      await client.query(
+        `UPDATE public.virtual_keys
+            SET revoked_at = COALESCE(revoked_at, clock_timestamp())
+          WHERE id = $1 AND org_id = $2`,
+        [virtualKeyId, principal.orgId],
+      );
+    }).catch(() => {});
+  }
 }
 
 export function createPlaygroundChatHandler(
   admission: Pick<AdmissionOrchestrator, 'admitAndDispatch'>,
   open: OpenSyntheticResponse,
+  pool?: pg.Pool,
 ): PlaygroundChatHandler {
   return async ({ principal, request, signal }, reply) => {
+    if (!PLAYGROUND_ALLOWED_MODELS.includes(request.model)) {
+      return reply.status(400).send({
+        statusCode: 400,
+        error: 'MODEL_NOT_SUPPORTED',
+        message: 'Model is not authorized for playground.',
+      });
+    }
+
     const wantsStream = request.stream === true;
     const stopAt = new Date(Date.now() + upstreamLimits.totalMs);
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(Date.now() / 1000);
     let model = request.model;
     let streamStarted = false;
+    let sentError = false;
     let finalUsage: Extract<ProviderStreamEvent, { kind: 'usage' }> | undefined;
     let attemptUsage: { inputTokens: number; outputTokens: number } | undefined;
     let json: NormalizedProviderReply | undefined;
+    let responseHeaders: Record<string, string> = {};
 
     const startStream = () => {
       if (streamStarted) return;
@@ -70,15 +182,19 @@ export function createPlaygroundChatHandler(
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache, no-transform',
         connection: 'keep-alive',
+        ...responseHeaders,
       });
     };
 
     const writeEvent = (event: ProviderStreamEvent, eventSignal: AbortSignal) => {
       startStream();
+      if (event.kind === 'error') {
+        sentError = true;
+      }
       const chunk = { id, created, model, object: 'chat.completion.chunk' };
       const data =
         event.kind === 'error'
-          ? { error: { code: event.code } }
+          ? { error: { code: event.code, message: 'Upstream inference failed.' } }
           : event.kind === 'usage'
             ? {
                 ...chunk,
@@ -97,84 +213,188 @@ export function createPlaygroundChatHandler(
     };
 
     try {
-      await admission.admitAndDispatch(
-        {
-          principal: {
-            type: 'virtual_key',
-            keyId: `playground:${principal.userId}`,
-            orgId: principal.orgId,
-            keyPolicy: {
-              allowedModels: [request.model],
-              rpmLimit: 60,
-              tpmLimit: 100_000,
-              concurrentStreamLimit: 4,
-              exactCacheEnabled: false,
-              semanticCacheEnabled: false,
-              piiRedactionEnabled: false,
-              storePayloads: false,
+      const result = await withPlaygroundAuthorization(pool, principal, (virtualKeyId) =>
+        admission.admitAndDispatch(
+          {
+            principal: {
+              type: 'virtual_key',
+              keyId: virtualKeyId,
+              orgId: principal.orgId,
+              keyPolicy: PLAYGROUND_KEY_POLICY,
+            },
+            rawBody: request,
+            rawBodyBytes: Buffer.byteLength(JSON.stringify(request)),
+            leaseTtlMs: upstreamLimits.totalMs,
+            deadlineAt: stopAt,
+            hardDeadlineAt: stopAt,
+            signal,
+          },
+          {
+            async dispatch(dispatchRequest) {
+              model = dispatchRequest.model;
+              finalUsage = undefined;
+              json = undefined;
+              responseHeaders = {
+                'x-request-id': dispatchRequest.requestId,
+                ...(dispatchRequest.provider
+                  ? { 'x-switchyard-provider': dispatchRequest.provider }
+                  : {}),
+              };
+              const started = performance.now();
+              const parent = dispatchRequest.signal ?? signal;
+              let sawContent = false;
+              try {
+                parent.throwIfAborted();
+                const body = await withAbort(
+                  open({ ...dispatchRequest, signal: parent }, wantsStream),
+                  parent,
+                );
+                const bodySignal = body.failure ? AbortSignal.any([parent, body.failure]) : parent;
+                if (wantsStream) {
+                  const succeeded = await forwardProviderStream(body, bodySignal, async (event) => {
+                    if (event.kind === 'usage') {
+                      finalUsage = event;
+                      return;
+                    }
+                    if (event.kind === 'content') {
+                      sawContent = true;
+                      dispatchRequest.captureResponseText?.(event.text);
+                    }
+                    if (event.kind !== 'error' || sawContent) {
+                      await writeEvent(event, bodySignal);
+                    }
+                  });
+                  if (!succeeded && sawContent) {
+                    return { ...body.attempt, outcome: 'mid_stream_error' };
+                  }
+                  if (succeeded !== (body.attempt.outcome === 'completed')) {
+                    throw new Error('Mismatched provider completion');
+                  }
+                } else {
+                  json = await readProviderJson(body, bodySignal);
+                  if ((json.kind === 'completed') !== (body.attempt.outcome === 'completed')) {
+                    throw new Error('Mismatched provider completion');
+                  }
+                  if (json.kind === 'completed') {
+                    dispatchRequest.captureResponseText?.(json.text);
+                  }
+                }
+                if (body.attempt.tokensIn !== undefined || body.attempt.tokensOut !== undefined) {
+                  attemptUsage = {
+                    inputTokens: body.attempt.tokensIn ?? 0,
+                    outputTokens: body.attempt.tokensOut ?? 0,
+                  };
+                }
+                return body.attempt;
+              } catch (error) {
+                const timedOut =
+                  (error instanceof Error && error.name === 'TimeoutError') ||
+                  (parent.reason instanceof Error && parent.reason.name === 'TimeoutError');
+                const undispatched = error instanceof ProviderCredentialUnavailable;
+                const providerStatus =
+                  error instanceof UpstreamTransportError ? error.httpStatus : undefined;
+                const cause: unknown = error instanceof Error ? error.cause : undefined;
+                const code =
+                  cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+                const retryableUpstream =
+                  !signal.aborted &&
+                  (timedOut ||
+                    providerStatus === 429 ||
+                    providerStatus === 500 ||
+                    providerStatus === 502 ||
+                    providerStatus === 503 ||
+                    providerStatus === 504 ||
+                    code === 'ECONNREFUSED' ||
+                    code === 'ECONNRESET' ||
+                    code === 'UND_ERR_SOCKET' ||
+                    (error instanceof UpstreamTransportError && error.retryableNetworkError));
+                const retryAfterMs =
+                  error instanceof UpstreamTransportError ? error.retryAfterMs : undefined;
+                return {
+                  retryableUpstream,
+                  ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+                  outcome: signal.aborted
+                    ? 'client_aborted'
+                    : parent.aborted && !timedOut
+                      ? 'interrupted'
+                      : sawContent
+                        ? 'mid_stream_error'
+                        : timedOut
+                          ? 'pre_token_timeout'
+                          : 'pre_token_error',
+                  httpStatus: signal.aborted
+                    ? 499
+                    : timedOut
+                      ? 504
+                      : undispatched
+                        ? 503
+                        : providerStatus === 429
+                          ? 429
+                          : 502,
+                  tokensIn: null,
+                  tokensOut: null,
+                  actualCostMicrodollars: undispatched ? 0n : null,
+                  durationMs: Math.round(performance.now() - started),
+                  errorCode: signal.aborted
+                    ? 'CLIENT_ABORTED'
+                    : timedOut
+                      ? 'UPSTREAM_TIMEOUT'
+                      : 'UPSTREAM_ERROR',
+                };
+              }
             },
           },
-          rawBody: request,
-          rawBodyBytes: Buffer.byteLength(JSON.stringify(request)),
-          leaseTtlMs: upstreamLimits.totalMs,
-          deadlineAt: stopAt,
-          hardDeadlineAt: stopAt,
-          signal,
-        },
-        {
-          async dispatch(dispatchRequest) {
-            model = dispatchRequest.model;
-            finalUsage = undefined;
-            json = undefined;
-            const parent = dispatchRequest.signal ?? signal;
-            parent.throwIfAborted();
-            const body = await withAbort(
-              open({ ...dispatchRequest, signal: parent }, wantsStream),
-              parent,
-            );
-            const bodySignal = body.failure ? AbortSignal.any([parent, body.failure]) : parent;
-            let sawContent = false;
-            if (wantsStream) {
-              const succeeded = await forwardProviderStream(body, bodySignal, async (event) => {
-                if (event.kind === 'usage') {
-                  finalUsage = event;
-                  return;
-                }
-                if (event.kind === 'content') {
-                  sawContent = true;
-                  dispatchRequest.captureResponseText?.(event.text);
-                }
-                if (event.kind !== 'error' || sawContent) {
-                  await writeEvent(event, bodySignal);
-                }
-              });
-              if (!succeeded && sawContent) {
-                return { ...body.attempt, outcome: 'mid_stream_error' };
-              }
-              if (succeeded !== (body.attempt.outcome === 'completed')) {
-                throw new Error('Mismatched provider completion');
-              }
-            } else {
-              json = await readProviderJson(body, bodySignal);
-              if ((json.kind === 'completed') !== (body.attempt.outcome === 'completed')) {
-                throw new Error('Mismatched provider completion');
-              }
-              if (json.kind === 'completed') {
-                dispatchRequest.captureResponseText?.(json.text);
-              }
-            }
-            if (body.attempt.tokensIn !== undefined || body.attempt.tokensOut !== undefined) {
-              attemptUsage = {
-                inputTokens: body.attempt.tokensIn ?? 0,
-                outputTokens: body.attempt.tokensOut ?? 0,
-              };
-            }
-            return body.attempt;
-          },
-        },
+        ),
       );
 
+      if (!streamStarted) {
+        if (result.requestId) {
+          reply.header('x-request-id', result.requestId);
+        }
+        if (result.logicalRequest?.finalProvider) {
+          reply.header('x-switchyard-provider', result.logicalRequest.finalProvider);
+        }
+        reply.header(
+          'x-switchyard-fallback',
+          (result.logicalRequest?.attemptCount ?? 1) > 1 ? 'true' : 'false',
+        );
+      }
+
+      if (signal.aborted || reply.raw.destroyed) {
+        if (streamStarted && !reply.raw.writableEnded) {
+          reply.raw.end();
+        }
+        return;
+      }
+
+      const succeeded = result.attemptResult?.outcome === 'completed';
+
       if (wantsStream) {
+        if (streamStarted) {
+          if (!succeeded && !sentError) {
+            await writeEvent(
+              {
+                kind: 'error',
+                code: 'UPSTREAM_ERROR',
+              },
+              signal,
+            );
+          }
+          if (succeeded && finalUsage) {
+            await writeEvent(finalUsage, signal);
+          }
+          await writeWithBackpressure(reply.raw, 'data: [DONE]\n\n', signal);
+          reply.raw.end();
+          return;
+        }
+        if (!succeeded) {
+          const failureStatus = result.attemptResult?.httpStatus ?? 502;
+          return reply.status(failureStatus).send({
+            statusCode: failureStatus,
+            error: result.attemptResult?.errorCode ?? 'UPSTREAM_ERROR',
+            message: 'Playground inference failed.',
+          });
+        }
         if (finalUsage) {
           await writeEvent(finalUsage, signal);
         }
@@ -184,14 +404,24 @@ export function createPlaygroundChatHandler(
         return;
       }
 
-      const text = json?.kind === 'completed' ? json.text : '';
+      if (!succeeded || json?.kind !== 'completed') {
+        const failureStatus = result.attemptResult?.httpStatus ?? 502;
+        return reply.status(failureStatus).send({
+          statusCode: failureStatus,
+          error: result.attemptResult?.errorCode ?? 'UPSTREAM_ERROR',
+          message: 'Playground inference failed.',
+        });
+      }
+
       const usage = finalUsage?.usage ?? attemptUsage;
       return reply.status(200).send({
         id,
         object: 'chat.completion',
         created,
         model,
-        choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+        choices: [
+          { index: 0, message: { role: 'assistant', content: json.text }, finish_reason: 'stop' },
+        ],
         ...(usage
           ? {
               usage: {
@@ -258,11 +488,12 @@ function validatePlaygroundBody(body: unknown): PlaygroundChatRequest | null {
 export async function registerPlaygroundRoutes(
   app: AppInstance,
   options: PlaygroundRoutesOptions = {},
+  defaultPool?: pg.Pool,
 ): Promise<void> {
   const resolveHandler = (): PlaygroundChatHandler | undefined =>
     options.handler ??
     (options.admission && options.open
-      ? createPlaygroundChatHandler(options.admission, options.open)
+      ? createPlaygroundChatHandler(options.admission, options.open, options.pool ?? defaultPool)
       : undefined);
 
   // SW-4.5.1: Short-lived server-side playground operation (browser-session + CSRF protected)

@@ -179,7 +179,10 @@ export class EmbeddingPool {
       task.timer = setTimeout(() => {
         this.settleTaskError(
           task,
-          new EmbeddingPoolError('DEADLINE_EXCEEDED', `Embedding exceeded ${deadlineMs}ms deadline`),
+          new EmbeddingPoolError(
+            'DEADLINE_EXCEEDED',
+            `Embedding exceeded ${deadlineMs}ms deadline`,
+          ),
         );
       }, deadlineMs);
 
@@ -248,10 +251,7 @@ export class EmbeddingPool {
   private spawnWorker(): Promise<WorkerSlot> {
     return new Promise<WorkerSlot>((resolve, reject) => {
       const isTs = __filename.endsWith('.ts');
-      const workerPath = path.join(
-        __dirname,
-        isTs ? 'embedding-worker.ts' : 'embedding-worker.js',
-      );
+      const workerPath = path.join(__dirname, isTs ? 'embedding-worker.ts' : 'embedding-worker.js');
 
       const worker = new Worker(workerPath, {
         workerData: {
@@ -300,10 +300,7 @@ export class EmbeddingPool {
             if (msg.ok) {
               this.settleTaskSuccess(task, msg.embedding);
             } else {
-              this.settleTaskError(
-                task,
-                new EmbeddingPoolError('WORKER_FAILED', msg.error),
-              );
+              this.settleTaskError(task, new EmbeddingPoolError('WORKER_FAILED', msg.error));
             }
           }
 

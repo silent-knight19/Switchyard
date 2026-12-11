@@ -42,9 +42,7 @@ describe('SemanticCacheRepository', () => {
 
   describe('findNearest', () => {
     it('rejects embeddings that are not 384-dimensional', async () => {
-      await expect(repo.findNearest(orgId, 'ctx-1', [0.1, 0.2])).rejects.toThrow(
-        /384-dimensional/,
-      );
+      await expect(repo.findNearest(orgId, 'ctx-1', [0.1, 0.2])).rejects.toThrow(/384-dimensional/);
       expect(mockWithTenant).not.toHaveBeenCalled();
     });
 

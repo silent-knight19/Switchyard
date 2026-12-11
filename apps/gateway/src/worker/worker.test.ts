@@ -1466,7 +1466,7 @@ describe('Worker Runtime Foundation & Review Remediation (SW-P1-B01)', () => {
     });
 
     it('5. Error messages do not expose credentials under any profile', () => {
-      const secretCanary = 'canary_secret_pg_pass_xyz_999'; // gitleaks:allow
+      const secretCanary = 'fixture-only-pg-canary';
       try {
         parseWorkerConfig({
           ...getTestEnv(),

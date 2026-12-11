@@ -33,16 +33,20 @@ export async function compareSemanticSearchPlans(
 
   return withTenant(pool, orgId, async (client) => {
     await client.query('SET LOCAL enable_indexscan = off');
-    const exactResult = await client.query<{ 'QUERY PLAN': string }>(
-      EXACT_COSINE_EXPLAIN_SQL,
-      [orgId, contextHash, vectorLiteral, clampedLimit],
-    );
+    const exactResult = await client.query<{ 'QUERY PLAN': string }>(EXACT_COSINE_EXPLAIN_SQL, [
+      orgId,
+      contextHash,
+      vectorLiteral,
+      clampedLimit,
+    ]);
 
     await client.query('SET LOCAL enable_indexscan = on');
-    const hnswResult = await client.query<{ 'QUERY PLAN': string }>(
-      EXACT_COSINE_EXPLAIN_SQL,
-      [orgId, contextHash, vectorLiteral, clampedLimit],
-    );
+    const hnswResult = await client.query<{ 'QUERY PLAN': string }>(EXACT_COSINE_EXPLAIN_SQL, [
+      orgId,
+      contextHash,
+      vectorLiteral,
+      clampedLimit,
+    ]);
 
     return {
       activeStrategy: 'exact_cosine',
