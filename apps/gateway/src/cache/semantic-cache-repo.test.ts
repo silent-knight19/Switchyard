@@ -189,14 +189,15 @@ describe('SemanticCacheRepository', () => {
     it('clamps batchSize and deletes expired rows for tenant', async () => {
       mockQuery.mockResolvedValueOnce({ rowCount: 42 });
 
-      const deleted = await repo.pruneExpired(orgId, MAX_PRUNE_BATCH_SIZE + 500);
+      const now = new Date('2026-12-11T00:00:00.000Z');
+      const deleted = await repo.pruneExpired(orgId, MAX_PRUNE_BATCH_SIZE + 500, now);
 
       expect(deleted).toBe(42);
       expect(mockWithTenant).toHaveBeenCalledWith(expect.anything(), orgId, expect.any(Function));
       const [sql, params] = mockQuery.mock.calls[0] ?? [];
       expect(sql).toContain('DELETE FROM semantic_cache_entries');
-      expect(sql).toContain('expires_at <= now()');
-      expect(params).toEqual([orgId, MAX_PRUNE_BATCH_SIZE]);
+      expect(sql).toContain('expires_at <= $3');
+      expect(params).toEqual([orgId, MAX_PRUNE_BATCH_SIZE, now.toISOString()]);
     });
   });
 

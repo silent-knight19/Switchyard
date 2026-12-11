@@ -14,6 +14,7 @@ Phase 4 is under integration review. The browser control plane, playground, addi
 - **Control Plane (`apps/web`)**: Next.js 15 UI for organization settings, virtual keys, provider keys, traces, and playground.
 - **Canonical Ledger (PostgreSQL)**: Single source of truth for organizations, virtual keys, logical requests, provider attempts, and financial ledger entries with `FORCE ROW LEVEL SECURITY`.
 - **Hot Cache & Rate Limiting (Redis)**: Standalone Redis with `noeviction`, Lua-bounded accounting, and generation-fenced hydration.
+- **Response Caching (Phase 5)**: Optional per-virtual-key **Exact Cache** (Redis) and **Semantic Cache** (PostgreSQL `pgvector` + local ONNX embedding worker pool), gated by global kill switches and `store_payloads` privacy policies. See [docs/CACHING.md](docs/CACHING.md).
 
 ## 3. Quick Start
 

@@ -90,12 +90,17 @@ export class ApiClientError extends Error {
 
 export type PrivacyPolicyMode = 'none' | 'redact_pii' | 'zero_retention';
 
+export type CacheStatus = 'miss' | 'exact_hit' | 'semantic_hit' | 'bypass';
+
 export interface VirtualKeyPolicy {
   modelAllowlist: string[];
   rpmLimit: number | null;
   tpmLimit: number | null;
   maxConcurrentStreams: number | null;
   privacyPolicy: PrivacyPolicyMode;
+  exactCacheEnabled?: boolean;
+  semanticCacheEnabled?: boolean;
+  storePayloads?: boolean;
   cacheEnabled?: false;
 }
 
@@ -116,6 +121,8 @@ export interface CreateVirtualKeyRequest {
   tpmLimit?: number | null;
   maxConcurrentStreams?: number | null;
   privacyPolicy?: PrivacyPolicyMode;
+  exactCacheEnabled?: boolean;
+  semanticCacheEnabled?: boolean;
 }
 
 export interface CreateVirtualKeyResponse {

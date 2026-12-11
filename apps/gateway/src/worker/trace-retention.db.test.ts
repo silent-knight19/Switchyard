@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
+import { ExactCacheRepository } from '../cache/exact-cache-repo.js';
+import { SemanticCacheRepository } from '../cache/semantic-cache-repo.js';
 import { runTraceRetentionSweep } from './trace-retention.js';
 import { ObservabilityService } from '../services/observability.js';
 import { runMigrations } from '../db/migrate.js';
@@ -170,5 +172,79 @@ describe('SW-4.4.3 & SW-4.4.2: trace retention worker & server-side payload acce
     const omitted = await service.getRequestPayload(ORG_A, REQ_OMITTED, now);
     expect(omitted.status).toBe('omitted_by_policy');
     expect(omitted.requestBody).toBeNull();
+  });
+
+  it('prunes expired exact and semantic entries using the worker role, without touching another tenant', async () => {
+    const orgB = '22222222-2222-4222-8222-222222222222';
+    await ownerPool.query(
+      `INSERT INTO organizations (id, name, monthly_budget_microdollars, kek_version, wrapped_dek, dek_iv, dek_auth_tag)
+       VALUES ($1, 'Org B', 5000000, 1, decode('01', 'hex'), decode('02', 'hex'), decode('03', 'hex'))`,
+      [orgB],
+    );
+    const exactRepo = new ExactCacheRepository(appPool);
+    const semanticRepo = new SemanticCacheRepository(appPool);
+    const vector = Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0));
+    const now = new Date();
+    const cutoff = new Date(now.getTime() + 30_000);
+    for (const orgId of [ORG_A, orgB]) {
+      await exactRepo.upsert({
+        orgId,
+        requestHmac: 'expired-fixture',
+        provider: 'mock',
+        model: 'mock-deterministic-v1',
+        contextVersion: 'test',
+        canonicalResponse: { text: 'fixture' },
+        ttlMs: 10_000,
+      });
+      await semanticRepo.insert({
+        orgId,
+        contextHash: 'expired-fixture',
+        promptText: 'synthetic prompt',
+        embedding: vector,
+        embeddingModel: 'test-model',
+        canonicalResponse: { text: 'fixture' },
+        ttlMs: 10_000,
+      });
+    }
+    await exactRepo.upsert({
+      orgId: ORG_A,
+      requestHmac: 'active-fixture',
+      provider: 'mock',
+      model: 'mock-deterministic-v1',
+      contextVersion: 'test',
+      canonicalResponse: { text: 'fixture' },
+      ttlMs: 60_000,
+    });
+    await semanticRepo.insert({
+      orgId: ORG_A,
+      contextHash: 'active-fixture',
+      promptText: 'synthetic active prompt',
+      embedding: vector,
+      embeddingModel: 'test-model',
+      canonicalResponse: { text: 'fixture' },
+      ttlMs: 60_000,
+    });
+
+    const sweep = await runTraceRetentionSweep({
+      pool: workerPool,
+      orgIds: [ORG_A],
+      now: cutoff,
+      batchSize: 1,
+    });
+    expect(sweep.exactCacheDeletedCount).toBe(1);
+    expect(sweep.semanticCacheDeletedCount).toBe(1);
+    for (const table of ['exact_cache_entries', 'semantic_cache_entries']) {
+      const { rows } = await ownerPool.query<{ org_id: string; count: number }>(
+        `SELECT org_id, count(*)::int AS count FROM ${table} GROUP BY org_id ORDER BY org_id`,
+      );
+      expect(rows).toEqual([
+        { org_id: ORG_A, count: 1 },
+        { org_id: orgB, count: 1 },
+      ]);
+    }
+    expect(await exactRepo.lookup(ORG_A, 'active-fixture')).not.toBeNull();
+    expect(await exactRepo.lookup(orgB, 'active-fixture')).toBeNull();
+    expect(await semanticRepo.findNearest(ORG_A, 'active-fixture', vector)).toHaveLength(1);
+    expect(await semanticRepo.findNearest(orgB, 'active-fixture', vector)).toHaveLength(0);
   });
 });
