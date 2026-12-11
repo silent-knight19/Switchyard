@@ -243,6 +243,22 @@ export async function startServer(
     if (lifecycle.isFenced()) {
       throw new StartupError('GATEWAY_FENCED', 'Gateway lost its singleton lock during startup');
     }
+    const inspection = inspectKekEnvironment(config);
+    if (config.OPENAI_PROVIDER_ENABLED && inspection.status !== 'valid') {
+      throw new StartupError(
+        'MISSING_VAULT',
+        'OpenAI dispatch requires a configured credential vault',
+      );
+    }
+    const vault = inspection.status === 'valid' ? new EnvelopeVault(inspection.keyring) : undefined;
+    const enabledProviders = new Set<string>();
+    if (privateChatEnabled(config)) enabledProviders.add('mock');
+    if (config.OPENAI_PROVIDER_ENABLED) enabledProviders.add('openai');
+    if (vault) {
+      enabledProviders.add('gemini');
+      enabledProviders.add('groq');
+    }
+
     if (config.MOCK_PROVIDER_ENABLED || config.OPENAI_PROVIDER_ENABLED) {
       const persistenceQueue = createAttemptPersistenceQueue({
         host: config.REDIS_HOST,
@@ -268,35 +284,27 @@ export async function startServer(
           fencing,
           concurrencyLimits: { global: 64, org: 16, provider: 64 },
           persistenceQueue,
+          enabledProviders,
           ...(config.MOCK_FALLBACK_ENABLED && config.MOCK_PROVIDER_ENABLED
             ? { mockFallbackEnabled: true }
             : {}),
-          ...(config.OPENAI_PROVIDER_ENABLED ? { provider: 'openai' } : {}),
         },
       );
     }
     if (syntheticAdmission) {
-      const fallbackSource = privateChatEnabled(config)
+      const mockSource = privateChatEnabled(config)
         ? config.MOCK_UPSTREAM_PORT === undefined
           ? mockResponseSource(new SyntheticMockDispatcher())
           : loopbackMockResponseSource(config.MOCK_UPSTREAM_PORT)
         : undefined;
 
-      const inspection = inspectKekEnvironment(config);
-      if (config.OPENAI_PROVIDER_ENABLED && inspection.status !== 'valid') {
-        throw new StartupError(
-          'MISSING_VAULT',
-          'OpenAI dispatch requires a configured credential vault',
-        );
-      }
-      const vault = inspection.status === 'valid' ? new EnvelopeVault(inspection.keyring) : undefined;
       const runtimeSource = createRuntimeResponseSource({
         pool: context.postgres.pool,
         ...(vault ? { vault } : {}),
         openAiEnabled: Boolean(config.OPENAI_PROVIDER_ENABLED),
         geminiEnabled: Boolean(vault),
         groqEnabled: Boolean(vault),
-        ...(fallbackSource ? { fallbackSource } : {}),
+        ...(mockSource ? { sources: { mock: mockSource } } : {}),
       });
 
       if (privateChatEnabled(config) || config.OPENAI_PROVIDER_ENABLED) {

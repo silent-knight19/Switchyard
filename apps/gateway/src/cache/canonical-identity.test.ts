@@ -130,9 +130,7 @@ describe('SW-5.1.1 canonical-identity', () => {
   });
 
   it('rejects empty secret', () => {
-    expect(() => computeCanonicalRequestHmac(baseInput(), '')).toThrow(
-      /secret must not be empty/i,
-    );
+    expect(() => computeCanonicalRequestHmac(baseInput(), '')).toThrow(/secret must not be empty/i);
     expect(() => computeCanonicalRequestHmac(baseInput(), Buffer.alloc(0))).toThrow(
       /secret must not be empty/i,
     );

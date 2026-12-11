@@ -1,5 +1,5 @@
 import { ProviderCircuitBreaker, isRetryableAttempt } from '../providers/circuit-breaker.js';
-import { validateOpenAiChat } from '../providers/openai-chat.js';
+import { resolveProviderAndModel, validateProviderCapabilities } from '../providers/registry.js';
 import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { Redis } from 'ioredis';
@@ -12,16 +12,21 @@ import {
 } from '../worker/persistence-worker.js';
 import {
   calculateTokenCostMicrodollars,
-  getModelPricing,
   MOCK_DETERMINISTIC_MODEL,
   MOCK_FALLBACK_MODEL,
+  type ModelPricingEntry,
 } from '@switchyard/shared';
 import type { VirtualKeyPolicy, VirtualKeyPrincipal } from '../auth/authorization.js';
 import {
   assertPreDispatchEligible,
   type HeartbeatFencingManager,
 } from '../lifecycle/heartbeat-fencing.js';
-import { ConcurrencyLimiter, type ConcurrencyLimits } from '../policies/concurrency.js';
+import {
+  ConcurrencyLimiter,
+  isModelAllowed,
+  type ConcurrencyLease,
+  type ConcurrencyLimits,
+} from '../policies/concurrency.js';
 import { RedisTokenBucketLimiter } from '../policies/rate-limits.js';
 import { verifyGlobalAdmissionState } from '../redis/safety.js';
 import { hydrateOrgPeriod } from '../redis/hydration.js';
@@ -73,8 +78,10 @@ export interface AdmissionProcess {
   >;
   readonly recovery?: GatewayRecovery;
   readonly persistenceQueue?: ReturnType<typeof createAttemptPersistenceQueue>;
-  readonly provider?: 'openai';
+  readonly provider?: string;
+  readonly enabledProviders?: ReadonlySet<string> | readonly string[];
   readonly mockFallbackEnabled?: boolean;
+  readonly fallbackModels?: Readonly<Record<string, string>>;
   readonly concurrencyLimits: Required<Omit<ConcurrencyLimits, 'virtualKey'>>;
 }
 
@@ -296,7 +303,21 @@ export class AdmissionOrchestrator {
       input.rawBodyBytes,
       input.validationPolicy,
     );
-    if (!keyPolicy.allowedModels.includes(validated.model)) {
+    const enabledProviders = this.processState.enabledProviders
+      ? new Set(this.processState.enabledProviders)
+      : undefined;
+    const primaryPricing = resolveProviderAndModel(validated.model, {
+      ...(this.processState.provider ? { preferredProvider: this.processState.provider } : {}),
+      ...(enabledProviders ? { enabledProviders } : {}),
+    });
+    const primaryProvider = primaryPricing.provider;
+    const primaryModel = primaryPricing.modelId;
+    if (
+      !isModelAllowed(primaryProvider, primaryModel, {
+        allowedModels: keyPolicy.allowedModels,
+        requireAllowlist: true,
+      })
+    ) {
       throw new PolicyError({
         code: 'MODEL_NOT_SUPPORTED',
         message: 'Model is not authorized',
@@ -304,27 +325,24 @@ export class AdmissionOrchestrator {
         retryable: false,
       });
     }
-    const provider = this.processState.provider ?? MOCK_PROVIDER;
-    if (provider === 'openai') validateOpenAiChat(validated);
-    const pricing = getModelPricing(provider, validated.model);
-    const outputTokens = validated.max_tokens ?? Math.min(4096, pricing.maxOutputTokens);
-    if (
-      outputTokens > pricing.maxOutputTokens ||
-      (validated.stream && !pricing.supportsStreaming)
-    ) {
-      throw new PolicyError({
-        code: 'INVALID_REQUEST',
-        message: 'Model capability exceeded',
-        httpStatus: 400,
-        retryable: false,
-      });
-    }
+    const normalizedValidated =
+      validated.model === primaryModel ? validated : { ...validated, model: primaryModel };
+    const outputTokens =
+      normalizedValidated.max_tokens ?? Math.min(4096, primaryPricing.maxOutputTokens);
+    const inputTokens = normalizedValidated.messages.reduce(
+      (total, message) =>
+        total + 4 + Buffer.byteLength(message.content) + Buffer.byteLength(message.name ?? ''),
+      2,
+    );
+    validateProviderCapabilities(primaryPricing, normalizedValidated, inputTokens, outputTokens);
 
     const redact =
       keyPolicy.piiRedactionEnabled ||
-      validated.pii_redaction === true ||
+      normalizedValidated.pii_redaction === true ||
       input.validationPolicy?.requirePiiRedaction === true;
-    const prepared = redact ? redactRequest(validated) : { request: validated, count: 0 };
+    const prepared = redact
+      ? redactRequest(normalizedValidated)
+      : { request: normalizedValidated, count: 0 };
 
     const deadlineMs = Math.min(input.deadlineAt.getTime(), input.hardDeadlineAt.getTime());
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs > Date.now() + 300_000) {
@@ -343,22 +361,15 @@ export class AdmissionOrchestrator {
 
     const requestId = input.requestId ?? crypto.randomUUID();
     const primaryId = crypto.randomUUID();
-    const inputTokens = validated.messages.reduce(
-      (total, message) =>
-        total + 4 + Buffer.byteLength(message.content) + Buffer.byteLength(message.name ?? ''),
-      2,
-    );
-    if (provider === 'openai' && inputTokens + outputTokens > 272_000) {
-      throw new PolicyError({
-        code: 'INVALID_REQUEST',
-        message: 'Request exceeds the supported provider token budget',
-        httpStatus: 400,
-        retryable: false,
-      });
-    }
     const estimatedCostMicrodollars =
-      calculateTokenCostMicrodollars(BigInt(inputTokens), pricing.inputMicrodollarsPerMillion) +
-      calculateTokenCostMicrodollars(BigInt(outputTokens), pricing.outputMicrodollarsPerMillion);
+      calculateTokenCostMicrodollars(
+        BigInt(inputTokens),
+        primaryPricing.inputMicrodollarsPerMillion,
+      ) +
+      calculateTokenCostMicrodollars(
+        BigInt(outputTokens),
+        primaryPricing.outputMicrodollarsPerMillion,
+      );
     const monthlyBudgetMicrodollars = await withTenant(this.pool, orgId, async (client) => {
       const result = await client.query<{ budget: string }>(
         'SELECT monthly_budget_microdollars::text AS budget FROM public.organizations WHERE id = $1',
@@ -366,12 +377,27 @@ export class AdmissionOrchestrator {
       );
       return BigInt(result.rows[0]!.budget);
     });
-    const primaryPermit = await this.breaker.acquire(orgId, provider);
-    const lease = await this.concurrency.assertAcquire(
-      { ...this.processState.concurrencyLimits, virtualKey: keyPolicy.concurrentStreamLimit },
-      { orgId, virtualKeyId, provider },
+    const primaryPermit = await this.breaker.acquire(orgId, primaryProvider);
+    const requestLease = await this.concurrency.assertAcquire(
+      {
+        global: this.processState.concurrencyLimits.global,
+        org: this.processState.concurrencyLimits.org,
+        virtualKey: keyPolicy.concurrentStreamLimit,
+      },
+      { orgId, virtualKeyId },
     );
+    let primaryProviderLease: ConcurrencyLease | undefined;
+    const releasePrimaryProviderLease = async () => {
+      if (!primaryProviderLease) return;
+      const toRelease = primaryProviderLease;
+      primaryProviderLease = undefined;
+      await this.concurrency.release(toRelease).catch(() => {});
+    };
     try {
+      primaryProviderLease = await this.concurrency.assertAcquire(
+        { provider: this.processState.concurrencyLimits.provider },
+        { provider: primaryProvider },
+      );
       const tpm = { capacity: keyPolicy.tpmLimit, refillPerMinute: keyPolicy.tpmLimit };
       await this.rateLimits.assertRpmAllowed(virtualKeyId, {
         capacity: keyPolicy.rpmLimit,
@@ -388,7 +414,7 @@ export class AdmissionOrchestrator {
         virtualKeyId,
         gatewayInstanceId,
         gatewayEpoch,
-        requestedModel: validated.model,
+        requestedModel: primaryModel,
         piiRedactedCount: prepared.count,
         deadlineAt: input.deadlineAt,
       });
@@ -420,11 +446,13 @@ export class AdmissionOrchestrator {
       const dispatchAttempt = async (
         attemptId: string,
         attemptNumber: number,
-        model: string,
+        attemptProvider: string,
+        attemptModel: string,
         estimate: bigint,
         permit: typeof primaryPermit,
+        previousAttempt?: { provider: string; model: string },
       ) => {
-        const payload = { ...prepared.request, model };
+        const payload = { ...prepared.request, model: attemptModel };
         // SW-2.6.2 step 3: Redis RESERVE
         const reserveRes = await reserveBudget(this.redis, accountingCtx, {
           attemptId,
@@ -443,8 +471,8 @@ export class AdmissionOrchestrator {
             orgId,
             status: 'failed',
             attemptCount: attemptNumber - 1,
-            ...(attemptNumber === 2
-              ? { finalProvider: provider, finalModel: validated.model }
+            ...(previousAttempt
+              ? { finalProvider: previousAttempt.provider, finalModel: previousAttempt.model }
               : {}),
             httpStatus: reserveRes.status === 'REJECTED_BUDGET' ? 402 : 503,
             errorCode:
@@ -500,8 +528,8 @@ export class AdmissionOrchestrator {
                 gatewayInstanceId,
                 gatewayEpoch.toString(10),
                 logicalRequest.billingPeriod,
-                provider,
-                model,
+                attemptProvider,
+                attemptModel,
                 estimate.toString(10),
                 hardDeadlineAt,
                 attemptNumber,
@@ -534,8 +562,8 @@ export class AdmissionOrchestrator {
             orgId,
             status: 'failed',
             attemptCount: attemptNumber - 1,
-            ...(attemptNumber === 2
-              ? { finalProvider: provider, finalModel: validated.model }
+            ...(previousAttempt
+              ? { finalProvider: previousAttempt.provider, finalModel: previousAttempt.model }
               : {}),
             httpStatus,
             errorCode: code,
@@ -600,8 +628,8 @@ export class AdmissionOrchestrator {
               requestId,
               attemptId,
               orgId,
-              provider,
-              model,
+              provider: attemptProvider,
+              model: attemptModel,
               hardDeadlineAt,
               payload,
               ...(capture ? { captureResponseText: (text: string) => capture?.append(text) } : {}),
@@ -654,65 +682,118 @@ export class AdmissionOrchestrator {
             tpm,
           );
         }
-        return { attemptId, attemptNumber, model, attemptResult, capture };
+        return {
+          attemptId,
+          attemptNumber,
+          provider: attemptProvider,
+          model: attemptModel,
+          attemptResult,
+          capture,
+        };
       };
 
       let last = await dispatchAttempt(
         primaryId,
         1,
-        validated.model,
+        primaryProvider,
+        primaryModel,
         estimatedCostMicrodollars,
         primaryPermit,
       );
+      await releasePrimaryProviderLease();
+
+      const fallbackTarget = resolveFallbackTarget(primaryPricing, this.processState);
       if (
-        provider === MOCK_PROVIDER &&
-        this.processState.mockFallbackEnabled &&
-        validated.model === MOCK_DETERMINISTIC_MODEL.modelId &&
-        keyPolicy.allowedModels.includes(MOCK_FALLBACK_MODEL.modelId) &&
-        outputTokens <= MOCK_FALLBACK_MODEL.maxOutputTokens &&
-        (!validated.stream || MOCK_FALLBACK_MODEL.supportsStreaming) &&
+        fallbackTarget &&
         isRetryableAttempt(last.attemptResult) &&
         !input.signal?.aborted &&
         Date.now() < deadlineMs
       ) {
-        const fallbackId = crypto.randomUUID();
-        let permit: typeof primaryPermit | undefined;
+        let fallbackPricing: ModelPricingEntry | undefined;
         try {
-          permit = await this.breaker.acquire(orgId, provider);
-          await this.rateLimits.assertTpmAllowed(virtualKeyId, tpm, inputTokens + outputTokens, {
-            attemptId: fallbackId,
-            refundableTokens: outputTokens,
+          const candidate = resolveProviderAndModel(fallbackTarget, {
+            ...(enabledProviders ? { enabledProviders } : {}),
           });
-        } catch {
-          permit = undefined;
-        }
-        if (permit) {
-          const fallbackEstimate =
-            calculateTokenCostMicrodollars(
-              BigInt(inputTokens),
-              MOCK_FALLBACK_MODEL.inputMicrodollarsPerMillion,
-            ) +
-            calculateTokenCostMicrodollars(
-              BigInt(outputTokens),
-              MOCK_FALLBACK_MODEL.outputMicrodollarsPerMillion,
+          if (
+            isModelAllowed(candidate.provider, candidate.modelId, {
+              allowedModels: keyPolicy.allowedModels,
+              requireAllowlist: true,
+            })
+          ) {
+            validateProviderCapabilities(
+              candidate,
+              { ...normalizedValidated, model: candidate.modelId },
+              inputTokens,
+              outputTokens,
             );
-          last = await dispatchAttempt(
-            fallbackId,
-            2,
-            MOCK_FALLBACK_MODEL.modelId,
-            fallbackEstimate,
-            permit,
-          );
+            fallbackPricing = candidate;
+          }
+        } catch {
+          fallbackPricing = undefined;
+        }
+
+        if (fallbackPricing) {
+          const fallbackId = crypto.randomUUID();
+          let fallbackPermit: typeof primaryPermit | undefined;
+          let fallbackProviderLease: ConcurrencyLease | undefined;
+          try {
+            fallbackPermit = await this.breaker.acquire(orgId, fallbackPricing.provider);
+            fallbackProviderLease = await this.concurrency.assertAcquire(
+              { provider: this.processState.concurrencyLimits.provider },
+              { provider: fallbackPricing.provider },
+            );
+            await this.rateLimits.assertTpmAllowed(virtualKeyId, tpm, inputTokens + outputTokens, {
+              attemptId: fallbackId,
+              refundableTokens: outputTokens,
+            });
+          } catch {
+            if (fallbackProviderLease) {
+              await this.concurrency.release(fallbackProviderLease).catch(() => {});
+              fallbackProviderLease = undefined;
+            }
+            fallbackPermit = undefined;
+          }
+          if (fallbackPermit && fallbackProviderLease) {
+            try {
+              const fallbackEstimate =
+                calculateTokenCostMicrodollars(
+                  BigInt(inputTokens),
+                  fallbackPricing.inputMicrodollarsPerMillion,
+                ) +
+                calculateTokenCostMicrodollars(
+                  BigInt(outputTokens),
+                  fallbackPricing.outputMicrodollarsPerMillion,
+                );
+              last = await dispatchAttempt(
+                fallbackId,
+                2,
+                fallbackPricing.provider,
+                fallbackPricing.modelId,
+                fallbackEstimate,
+                fallbackPermit,
+                { provider: last.provider, model: last.model },
+              );
+            } finally {
+              await this.concurrency.release(fallbackProviderLease).catch(() => {});
+            }
+          }
         }
       }
-      const { attemptId, attemptNumber, model, attemptResult, capture } = last;
+      const {
+        attemptId,
+        attemptNumber,
+        provider: finalProvider,
+        model,
+        attemptResult,
+        capture,
+      } = last;
 
       // SW-2.6.4: Finalize logical request
       const finalized = await finalizeLogicalRequest(this.pool, {
         requestId,
         orgId,
         status: mapAttemptOutcomeToLogicalStatus(attemptResult.outcome),
-        finalProvider: provider,
+        finalProvider,
         finalModel: model,
         attemptCount: attemptNumber,
         httpStatus: attemptResult.httpStatus,
@@ -749,10 +830,30 @@ export class AdmissionOrchestrator {
         attemptResult,
       };
     } finally {
+      await releasePrimaryProviderLease();
       // A failed release leaves a bounded lease. Preserve the admission outcome.
-      await this.concurrency.release(lease).catch(() => {});
+      await this.concurrency.release(requestLease).catch(() => {});
     }
   }
+}
+
+function resolveFallbackTarget(
+  primaryPricing: ModelPricingEntry,
+  processState: AdmissionProcess,
+): string | undefined {
+  const configured =
+    processState.fallbackModels?.[`${primaryPricing.provider}:${primaryPricing.modelId}`] ??
+    processState.fallbackModels?.[primaryPricing.modelId];
+  if (configured) return configured;
+  if (primaryPricing.fallbackModelId) return primaryPricing.fallbackModelId;
+  if (
+    processState.mockFallbackEnabled &&
+    primaryPricing.provider === MOCK_PROVIDER &&
+    primaryPricing.modelId === MOCK_DETERMINISTIC_MODEL.modelId
+  ) {
+    return MOCK_FALLBACK_MODEL.modelId;
+  }
+  return undefined;
 }
 
 function isAmbiguousCommitError(err: unknown): boolean {

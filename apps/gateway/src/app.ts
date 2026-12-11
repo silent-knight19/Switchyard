@@ -117,7 +117,7 @@ export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
   await registerVirtualKeyRoutes(app, { pool: postgres.pool });
   await registerProviderKeyRoutes(app, { pool: postgres.pool, vault });
   await registerObservabilityRoutes(app, { pool: postgres.pool });
-  await registerPlaygroundRoutes(app, options.playground);
+  await registerPlaygroundRoutes(app, options.playground, postgres.pool);
 
   return app;
 }
