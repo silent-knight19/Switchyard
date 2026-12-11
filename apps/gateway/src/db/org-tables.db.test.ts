@@ -141,6 +141,8 @@ describe('SW-1.3.2 tenant core tables: constraints, RLS posture, upgrade safety'
       '0011',
       '0012',
       '0013',
+      '0014',
+      '0015',
     ]);
   });
 
