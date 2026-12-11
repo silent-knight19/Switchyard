@@ -238,7 +238,7 @@ export async function updateProviderCredential(
   payload: UpdateProviderCredentialRequest,
 ): Promise<ProviderCredentialItem> {
   return apiFetch<ProviderCredentialItem>(`/api/provider-keys/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
+    method: 'PUT',
     body: JSON.stringify(payload),
   });
 }

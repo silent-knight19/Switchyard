@@ -11,7 +11,9 @@ import { registerHealthRoutes } from './routes/health.js';
 import { registerVirtualKeyRoutes } from './routes/virtual-keys.js';
 import { registerProviderKeyRoutes } from './routes/provider-keys.js';
 import { registerObservabilityRoutes } from './routes/observability.js';
-import { registerPlaygroundRoutes } from './routes/playground.js';
+import { registerPlaygroundRoutes, type PlaygroundRoutesOptions } from './routes/playground.js';
+import { registerAuthRoutes } from './routes/auth.js';
+import { registerOrgRoutes } from './routes/org.js';
 import { getSafeRouteIdentifier } from './logging/serializers.js';
 import { SessionService } from './auth/session.js';
 import { installAuthorizationBoundary } from './auth/authorization.js';
@@ -27,6 +29,7 @@ export interface BuildAppOptions {
   logger: pino.Logger;
   config: GatewayConfig;
   vault?: EnvelopeVault | undefined;
+  playground?: PlaygroundRoutesOptions;
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
@@ -104,10 +107,17 @@ export async function buildApp(options: BuildAppOptions): Promise<AppInstance> {
   });
 
   await registerHealthRoutes(app, { postgres, redis, lifecycle });
+  await registerAuthRoutes(app, {
+    pool: postgres.pool,
+    redis: redis.redis,
+    sessionService,
+    trustedOrigin: config.BROWSER_ORIGIN,
+  });
+  await registerOrgRoutes(app, { pool: postgres.pool, sessionService });
   await registerVirtualKeyRoutes(app, { pool: postgres.pool });
   await registerProviderKeyRoutes(app, { pool: postgres.pool, vault });
   await registerObservabilityRoutes(app, { pool: postgres.pool });
-  await registerPlaygroundRoutes(app);
+  await registerPlaygroundRoutes(app, options.playground);
 
   return app;
 }

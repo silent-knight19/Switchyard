@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { orgPeriodControlKeys } from '../apps/gateway/src/redis/keys.js';
+import { MOCK_DETERMINISTIC_MODEL, startBenchGateway } from './harness.js';
 
 interface ConcurrencyRun {
   concurrency: number;
   initialBudgetMicrodollars: number;
-  requestCostMicrodollars: number;
   admitted: number;
   rejected: number;
   remainingBudgetMicrodollars: number;
@@ -16,39 +17,54 @@ interface ConcurrencyRun {
 
 async function runConcurrencyLevel(concurrency: number): Promise<ConcurrencyRun> {
   const initialBudget = 100_000;
-  const requestCost = 5_000;
-  let remaining = initialBudget;
-  let settled = 0;
+  const gw = await startBenchGateway({ initialBudgetMicrodollars: initialBudget });
   let admitted = 0;
   let rejected = 0;
 
-  const start = performance.now();
-  await Promise.all(
-    Array.from({ length: concurrency }, async (_, idx) => {
-      await Promise.resolve(idx);
-      if (remaining >= requestCost) {
-        remaining -= requestCost;
-        admitted += 1;
-        settled += requestCost;
-      } else {
-        rejected += 1;
-      }
-    }),
-  );
-  const durationMs = Number((performance.now() - start).toFixed(3));
-  const accountingEquationValid = remaining >= 0 && remaining + settled === initialBudget;
+  try {
+    const start = performance.now();
+    await Promise.all(
+      Array.from({ length: concurrency }, async () => {
+        const res = await fetch(`${gw.baseUrl}/v1/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${gw.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: MOCK_DETERMINISTIC_MODEL,
+            stream: false,
+            messages: [{ role: 'user', content: 'budget-concurrency' }],
+          }),
+        });
+        await res.arrayBuffer();
+        if (res.status === 200) {
+          admitted += 1;
+        } else {
+          rejected += 1;
+        }
+      }),
+    );
+    const durationMs = Number((performance.now() - start).toFixed(3));
 
-  return {
-    concurrency,
-    initialBudgetMicrodollars: initialBudget,
-    requestCostMicrodollars: requestCost,
-    admitted,
-    rejected,
-    remainingBudgetMicrodollars: remaining,
-    settledSpendMicrodollars: settled,
-    accountingEquationValid,
-    durationMs,
-  };
+    const keys = orgPeriodControlKeys(gw.orgId, gw.billingPeriod);
+    const remaining = Number((await gw.redis.get(keys.budgetRemaining)) ?? '0');
+    const settled = Number((await gw.redis.get(keys.budgetSpent)) ?? '0');
+    const accountingEquationValid = remaining >= 0 && remaining + settled === initialBudget;
+
+    return {
+      concurrency,
+      initialBudgetMicrodollars: initialBudget,
+      admitted,
+      rejected,
+      remainingBudgetMicrodollars: remaining,
+      settledSpendMicrodollars: settled,
+      accountingEquationValid,
+      durationMs,
+    };
+  } finally {
+    await gw.cleanup();
+  }
 }
 
 async function main() {
@@ -66,8 +82,7 @@ async function main() {
 
   const outDir = path.join(process.cwd(), 'bench', 'results');
   fs.mkdirSync(outDir, { recursive: true });
-  const outPath = path.join(outDir, 'budget-concurrency.json');
-  fs.writeFileSync(outPath, JSON.stringify(result, null, 2) + '\n');
+  fs.writeFileSync(path.join(outDir, 'budget-concurrency.json'), JSON.stringify(result, null, 2) + '\n');
   console.log(JSON.stringify(result, null, 2));
 }
 
