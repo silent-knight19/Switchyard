@@ -23,6 +23,8 @@ export function VirtualKeysPanel() {
   const [tpmInput, setTpmInput] = useState('');
   const [streamsInput, setStreamsInput] = useState('');
   const [privacyPolicy, setPrivacyPolicy] = useState<PrivacyPolicyMode>('none');
+  const [exactCacheEnabled, setExactCacheEnabled] = useState(false);
+  const [semanticCacheEnabled, setSemanticCacheEnabled] = useState(false);
   const [creating, setCreating] = useState(false);
 
   // One-time plaintext key display (ephemeral in React state only)
@@ -40,6 +42,8 @@ export function VirtualKeysPanel() {
   const [editTpm, setEditTpm] = useState('');
   const [editStreams, setEditStreams] = useState('');
   const [editPrivacy, setEditPrivacy] = useState<PrivacyPolicyMode>('none');
+  const [editExactCache, setEditExactCache] = useState(false);
+  const [editSemanticCache, setEditSemanticCache] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
 
   const loadKeys = useCallback(async () => {
@@ -93,6 +97,8 @@ export function VirtualKeysPanel() {
         tpmLimit: parseOptionalInt(tpmInput),
         maxConcurrentStreams: parseOptionalInt(streamsInput),
         privacyPolicy,
+        exactCacheEnabled,
+        semanticCacheEnabled: privacyPolicy === 'zero_retention' ? false : semanticCacheEnabled,
       });
       setCreatedPlaintext(res.plaintextKey);
       setCopied(false);
@@ -102,6 +108,8 @@ export function VirtualKeysPanel() {
       setTpmInput('');
       setStreamsInput('');
       setPrivacyPolicy('none');
+      setExactCacheEnabled(false);
+      setSemanticCacheEnabled(false);
       await loadKeys();
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'UNAUTHORIZED') {
@@ -151,6 +159,8 @@ export function VirtualKeysPanel() {
       item.policy.maxConcurrentStreams ? String(item.policy.maxConcurrentStreams) : '',
     );
     setEditPrivacy(item.policy.privacyPolicy);
+    setEditExactCache(Boolean(item.policy.exactCacheEnabled));
+    setEditSemanticCache(Boolean(item.policy.semanticCacheEnabled));
   }
 
   async function handleSavePolicy(e: React.FormEvent) {
@@ -168,7 +178,8 @@ export function VirtualKeysPanel() {
         tpmLimit: parseOptionalInt(editTpm),
         maxConcurrentStreams: parseOptionalInt(editStreams),
         privacyPolicy: editPrivacy,
-        cacheEnabled: false,
+        exactCacheEnabled: editExactCache,
+        semanticCacheEnabled: editPrivacy === 'zero_retention' ? false : editSemanticCache,
       });
       setEditingKey(null);
       await loadKeys();
@@ -325,16 +336,51 @@ export function VirtualKeysPanel() {
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="vk-cache" className="field-label">
-                  Response Cache (Unavailable)
-                </label>
-                <input
-                  id="vk-cache"
-                  className="field-input"
-                  value="Disabled in v1"
-                  disabled
-                  aria-disabled="true"
-                />
+                <span className="field-label">Response Cache (Opt-In)</span>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
+                    marginTop: '0.25rem',
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={exactCacheEnabled}
+                      onChange={(e) => setExactCacheEnabled(e.target.checked)}
+                    />
+                    Exact Cache (Redis)
+                  </label>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={privacyPolicy === 'zero_retention' ? false : semanticCacheEnabled}
+                      disabled={privacyPolicy === 'zero_retention'}
+                      onChange={(e) => setSemanticCacheEnabled(e.target.checked)}
+                    />
+                    Semantic Cache (pgvector)
+                  </label>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted, #64748b)' }}>
+                    Subject to global kill-switch; semantic cache requires store_payloads
+                    (unavailable in Zero Retention).
+                  </span>
+                </div>
               </div>
             </div>
             <div>
@@ -425,6 +471,53 @@ export function VirtualKeysPanel() {
                   <option value="zero_retention">Zero Retention</option>
                 </select>
               </div>
+              <div className="field">
+                <span className="field-label">Response Cache (Opt-In)</span>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
+                    marginTop: '0.25rem',
+                  }}
+                >
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={editExactCache}
+                      onChange={(e) => setEditExactCache(e.target.checked)}
+                    />
+                    Exact Cache (Redis)
+                  </label>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontSize: '0.875rem',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={editPrivacy === 'zero_retention' ? false : editSemanticCache}
+                      disabled={editPrivacy === 'zero_retention'}
+                      onChange={(e) => setEditSemanticCache(e.target.checked)}
+                    />
+                    Semantic Cache (pgvector)
+                  </label>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted, #64748b)' }}>
+                    Subject to global kill-switch; semantic cache requires store_payloads
+                    (unavailable in Zero Retention).
+                  </span>
+                </div>
+              </div>
             </div>
             <div>
               <button type="submit" className="btn btn-primary" disabled={savingPolicy}>
@@ -454,6 +547,7 @@ export function VirtualKeysPanel() {
                   <th scope="col">Status</th>
                   <th scope="col">Limits (RPM / TPM / Streams)</th>
                   <th scope="col">Privacy</th>
+                  <th scope="col">Cache</th>
                   <th scope="col">Actions</th>
                 </tr>
               </thead>
@@ -468,6 +562,14 @@ export function VirtualKeysPanel() {
                       {item.policy.maxConcurrentStreams ?? '∞'}
                     </td>
                     <td>{item.policy.privacyPolicy}</td>
+                    <td>
+                      {[
+                        item.policy.exactCacheEnabled ? 'Exact' : null,
+                        item.policy.semanticCacheEnabled ? 'Semantic' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' + ') || 'Off'}
+                    </td>
                     <td>
                       {item.status === 'active' ? (
                         <div style={{ display: 'flex', gap: '0.5rem' }}>
