@@ -8,6 +8,7 @@ export type ExactCacheIneligibleReason =
   | 'non_deterministic_sampling'
   | 'invalid_model_capability'
   | 'incomplete_response'
+  | 'truncated_response'
   | 'response_too_large';
 
 export type ExactCacheEligibilityResult =
@@ -24,6 +25,7 @@ export interface ExactCacheEligibilityContext {
   readonly seedSupported?: boolean;
   readonly validModelCapability?: boolean;
   readonly responseCompleted?: boolean;
+  readonly finishReason?: string | null;
   readonly responseBytes?: number;
   readonly maxResponseBytes?: number;
 }
@@ -69,6 +71,10 @@ export function evaluateExactCacheEligibility(
 
   if (ctx.responseCompleted !== undefined && ctx.responseCompleted !== true) {
     return { eligible: false, reason: 'incomplete_response' };
+  }
+
+  if (ctx.finishReason !== undefined && ctx.finishReason !== null && ctx.finishReason !== 'stop') {
+    return { eligible: false, reason: 'truncated_response' };
   }
 
   if (ctx.responseBytes !== undefined) {

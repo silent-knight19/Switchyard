@@ -3,8 +3,15 @@ import { withTenant } from '../db/tenant.js';
 
 export const MAX_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_CANONICAL_RESPONSE_BYTES = 1024 * 1024;
+export const DEFAULT_MAX_TENANT_CACHE_ENTRIES = 10_000;
+export const DEFAULT_MAX_TENANT_CACHE_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_PRUNE_BATCH_SIZE = 500;
 export const MAX_PRUNE_BATCH_SIZE = 5000;
+
+export interface ExactCacheStorageLimits {
+  readonly maxEntriesPerOrg?: number;
+  readonly maxBytesPerOrg?: number;
+}
 
 export interface ExactCacheEntry {
   id: string;
@@ -76,7 +83,24 @@ function resolveExpiresAt(entry: UpsertExactCacheEntryInput, nowMs: number): Dat
 }
 
 export class ExactCacheRepository {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly maxEntriesPerOrg: number;
+  private readonly maxBytesPerOrg: number;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    limits: ExactCacheStorageLimits = {},
+  ) {
+    const maxEntries = limits.maxEntriesPerOrg ?? DEFAULT_MAX_TENANT_CACHE_ENTRIES;
+    const maxBytes = limits.maxBytesPerOrg ?? DEFAULT_MAX_TENANT_CACHE_BYTES;
+    if (!Number.isInteger(maxEntries) || maxEntries <= 0) {
+      throw new Error('maxEntriesPerOrg must be a positive integer');
+    }
+    if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
+      throw new Error('maxBytesPerOrg must be a positive integer');
+    }
+    this.maxEntriesPerOrg = maxEntries;
+    this.maxBytesPerOrg = maxBytes;
+  }
 
   async lookup(
     orgId: string,
@@ -105,9 +129,15 @@ export class ExactCacheRepository {
     if (serialized === undefined) {
       throw new Error('canonicalResponse must be JSON-serializable');
     }
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_CANONICAL_RESPONSE_BYTES) {
+    const entryBytes = Buffer.byteLength(serialized, 'utf8');
+    if (entryBytes > MAX_CANONICAL_RESPONSE_BYTES) {
       throw new Error(
         `canonicalResponse exceeds maximum size of ${MAX_CANONICAL_RESPONSE_BYTES} bytes`,
+      );
+    }
+    if (entryBytes > this.maxBytesPerOrg) {
+      throw new Error(
+        `canonicalResponse (${entryBytes} bytes) exceeds tenant cache budget of ${this.maxBytesPerOrg} bytes`,
       );
     }
 
@@ -115,6 +145,68 @@ export class ExactCacheRepository {
     const cacheFormatVersion = entry.cacheFormatVersion ?? 1;
 
     return withTenant(this.pool, entry.orgId, async (client) => {
+      // Reclaim expired rows first, then evict oldest entries if tenant storage bounds would be exceeded.
+      await client.query(
+        `DELETE FROM exact_cache_entries
+         WHERE ctid IN (
+           SELECT ctid
+           FROM exact_cache_entries
+           WHERE org_id = $1 AND expires_at <= now()
+           ORDER BY expires_at ASC
+           LIMIT $2
+         )`,
+        [entry.orgId, DEFAULT_PRUNE_BATCH_SIZE],
+      );
+
+      const usageRes = await client.query<{ cnt: number; total_bytes: string }>(
+        `SELECT COUNT(*)::int AS cnt,
+                COALESCE(SUM(octet_length(canonical_response::text)), 0)::bigint::text AS total_bytes
+         FROM exact_cache_entries
+         WHERE org_id = $1
+           AND NOT (request_hmac = $2 AND cache_format_version = $3)`,
+        [entry.orgId, entry.requestHmac, cacheFormatVersion],
+      );
+      const currentCount = usageRes.rows[0]?.cnt ?? 0;
+      const currentBytes = Number(usageRes.rows[0]?.total_bytes ?? '0');
+
+      if (
+        currentCount >= this.maxEntriesPerOrg ||
+        currentBytes + entryBytes > this.maxBytesPerOrg
+      ) {
+        const candidatesRes = await client.query<{ id: string; bytes: string }>(
+          `SELECT id, octet_length(canonical_response::text)::bigint::text AS bytes
+           FROM exact_cache_entries
+           WHERE org_id = $1
+             AND NOT (request_hmac = $2 AND cache_format_version = $3)
+           ORDER BY created_at ASC, id ASC
+           LIMIT $4`,
+          [entry.orgId, entry.requestHmac, cacheFormatVersion, DEFAULT_PRUNE_BATCH_SIZE],
+        );
+
+        const toDelete: string[] = [];
+        let remainingCount = currentCount;
+        let remainingBytes = currentBytes;
+        for (const row of candidatesRes.rows) {
+          if (
+            remainingCount < this.maxEntriesPerOrg &&
+            remainingBytes + entryBytes <= this.maxBytesPerOrg
+          ) {
+            break;
+          }
+          toDelete.push(row.id);
+          remainingCount -= 1;
+          remainingBytes -= Number(row.bytes);
+        }
+
+        if (toDelete.length > 0) {
+          await client.query(
+            `DELETE FROM exact_cache_entries
+             WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+            [entry.orgId, toDelete],
+          );
+        }
+      }
+
       const result = await client.query<ExactCacheRow>(
         `INSERT INTO exact_cache_entries (
            org_id, request_hmac, provider, model, context_version,

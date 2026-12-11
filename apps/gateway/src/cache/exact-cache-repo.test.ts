@@ -130,22 +130,25 @@ describe('ExactCacheRepository', () => {
     it('upserts with ON CONFLICT and returns mapped entry', async () => {
       const now = new Date('2026-12-11T00:00:00.000Z');
       const expires = new Date(Date.now() + 60_000);
-      mockQuery.mockResolvedValueOnce({
-        rows: [
-          {
-            id: 'entry-2',
-            org_id: orgId,
-            request_hmac: 'hmac-2',
-            provider: 'anthropic',
-            model: 'claude-3-5-sonnet',
-            context_version: 'v2',
-            canonical_response: { content: 'hello' },
-            cache_format_version: 1,
-            created_at: now,
-            expires_at: expires,
-          },
-        ],
-      });
+      mockQuery
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // prune expired
+        .mockResolvedValueOnce({ rows: [{ cnt: 0, total_bytes: '0' }] }) // usage check
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'entry-2',
+              org_id: orgId,
+              request_hmac: 'hmac-2',
+              provider: 'anthropic',
+              model: 'claude-3-5-sonnet',
+              context_version: 'v2',
+              canonical_response: { content: 'hello' },
+              cache_format_version: 1,
+              created_at: now,
+              expires_at: expires,
+            },
+          ],
+        });
 
       const result = await repo.upsert({
         orgId,
@@ -159,8 +162,59 @@ describe('ExactCacheRepository', () => {
 
       expect(result.id).toBe('entry-2');
       expect(result.provider).toBe('anthropic');
-      const [sql] = mockQuery.mock.calls[0] ?? [];
+      const [sql] = mockQuery.mock.calls[2] ?? [];
       expect(sql).toContain('ON CONFLICT (org_id, request_hmac, cache_format_version)');
+    });
+
+    it('evicts oldest entries when tenant storage count or byte limit is reached', async () => {
+      const boundedRepo = new ExactCacheRepository(makeMockPool(), {
+        maxEntriesPerOrg: 2,
+        maxBytesPerOrg: 1024,
+      });
+      const now = new Date('2026-12-11T00:00:00.000Z');
+      const expires = new Date(Date.now() + 60_000);
+      mockQuery
+        .mockResolvedValueOnce({ rowCount: 0, rows: [] }) // prune expired
+        .mockResolvedValueOnce({ rows: [{ cnt: 2, total_bytes: '400' }] }) // usage check
+        .mockResolvedValueOnce({
+          rows: [
+            { id: 'old-1', bytes: '200' },
+            { id: 'old-2', bytes: '200' },
+          ],
+        }) // candidates
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] }) // delete oldest
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              id: 'entry-3',
+              org_id: orgId,
+              request_hmac: 'hmac-3',
+              provider: 'mock',
+              model: 'mock-deterministic-v1',
+              context_version: 'v1',
+              canonical_response: { text: 'new' },
+              cache_format_version: 1,
+              created_at: now,
+              expires_at: expires,
+            },
+          ],
+        });
+
+      const result = await boundedRepo.upsert({
+        orgId,
+        requestHmac: 'hmac-3',
+        provider: 'mock',
+        model: 'mock-deterministic-v1',
+        contextVersion: 'v1',
+        canonicalResponse: { text: 'new' },
+        ttlMs: 60_000,
+      });
+
+      expect(result.id).toBe('entry-3');
+      expect(mockQuery).toHaveBeenCalledTimes(5);
+      const [deleteSql, deleteParams] = mockQuery.mock.calls[3] ?? [];
+      expect(deleteSql).toContain('DELETE FROM exact_cache_entries');
+      expect(deleteParams).toEqual([orgId, ['old-1']]);
     });
   });
 

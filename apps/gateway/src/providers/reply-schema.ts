@@ -20,11 +20,17 @@ const error = z.strictObject({
 export const providerStreamEventSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('content'), text: z.string().min(1) }),
   z.strictObject({ kind: z.literal('usage'), usage }),
+  z.strictObject({ kind: z.literal('finish'), finishReason: z.string().min(1) }),
   error,
 ]) satisfies z.ZodType<ProviderStreamEvent>;
 
 export const normalizedProviderReplySchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('completed'), text: z.string(), usage: usage.optional() }),
+  z.strictObject({
+    kind: z.literal('completed'),
+    text: z.string(),
+    finishReason: z.string().min(1).optional(),
+    usage: usage.optional(),
+  }),
   error,
 ]);
 
@@ -52,6 +58,7 @@ export function parseNormalizedProviderReply(value: unknown): NormalizedProvider
   return {
     kind: 'completed',
     text: reply.text,
+    ...(reply.finishReason === undefined ? {} : { finishReason: reply.finishReason }),
     ...(reply.usage === undefined ? {} : { usage: reply.usage }),
   };
 }

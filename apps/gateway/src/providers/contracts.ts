@@ -1,5 +1,6 @@
 import type { ValidatedDispatchRequest } from '../policies/request-validation.js';
 import type { NormalizedProviderReply, ProviderStreamEvent } from '@switchyard/shared';
+import type { CachedCanonicalCompletion } from '../cache/exact-cache-service.js';
 
 /** Shared reply contract for adapters that can produce both streaming and JSON responses. */
 export interface ProviderReplyAdapter {
@@ -30,6 +31,7 @@ export interface NormalizedAttemptResult {
   /** Authoritative provider-reported cost in integer microdollars, if available. */
   actualCostMicrodollars: bigint | null;
   errorCode: string | null;
+  finishReason?: string | null;
   retryableUpstream?: boolean;
   retryAfterMs?: number;
 }
@@ -46,6 +48,7 @@ export interface ProviderDispatchRequest {
   hardDeadlineAt: Date;
   readonly payload?: ValidatedDispatchRequest;
   readonly captureResponseText?: (text: string) => void;
+  readonly captureCacheCompletion?: (completion: CachedCanonicalCompletion) => void;
   signal?: AbortSignal;
 }
 

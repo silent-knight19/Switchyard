@@ -17,6 +17,11 @@ import {
 } from '../services/admission-orchestrator.js';
 import { PolicyError } from '../policies/ip-throttle.js';
 import {
+  buildCanonicalJsonResponse,
+  buildCanonicalSseChunks,
+} from '../cache/exact-cache-service.js';
+import { MAX_CANONICAL_RESPONSE_BYTES } from '../cache/exact-cache-repo.js';
+import {
   forwardProviderStream,
   readProviderJson,
   withAbort,
@@ -154,6 +159,7 @@ export function registerPrivateChatRoute(
       let sentError = false;
       let json: NormalizedProviderReply | undefined;
       let finalUsage: Extract<ProviderStreamEvent, { kind: 'usage' }> | undefined;
+      let finalFinishReason: string | undefined;
       const startStream = () => {
         if (hijacked) return;
         setupSse(reply, request.headers.origin === trustedOrigin ? trustedOrigin : undefined);
@@ -168,10 +174,15 @@ export function registerPrivateChatRoute(
             ? { error: { code: event.code } }
             : event.kind === 'usage'
               ? { ...chunk, choices: [], usage: usageFields(event.usage) }
-              : {
-                  ...chunk,
-                  choices: [{ index: 0, delta: { content: event.text }, finish_reason: null }],
-                };
+              : event.kind === 'finish'
+                ? {
+                    ...chunk,
+                    choices: [{ index: 0, delta: {}, finish_reason: event.finishReason }],
+                  }
+                : {
+                    ...chunk,
+                    choices: [{ index: 0, delta: { content: event.text }, finish_reason: null }],
+                  };
         return writeWithBackpressure(reply.raw, `data: ${JSON.stringify(data)}\n\n`, signal);
       };
 
@@ -182,6 +193,9 @@ export function registerPrivateChatRoute(
             principal: { ...principal, keyPolicy: policy.data },
             rawBody: request.body,
             rawBodyBytes: Buffer.byteLength(JSON.stringify(request.body) ?? ''),
+            ...(request.headers['cache-control'] !== undefined
+              ? { cacheControlHeader: request.headers['cache-control'] }
+              : {}),
             leaseTtlMs: REQUEST_DEADLINE_MS,
             deadlineAt: stopAt,
             hardDeadlineAt: stopAt,
@@ -191,10 +205,17 @@ export function registerPrivateChatRoute(
             async dispatch(dispatchRequest) {
               model = dispatchRequest.model;
               finalUsage = undefined;
+              finalFinishReason = undefined;
               json = undefined;
+              const streamMeta: {
+                usage?: Extract<ProviderStreamEvent, { kind: 'usage' }>;
+                finishReason?: string;
+              } = {};
               const upstream = new AbortController();
               const started = performance.now();
               let sawContent = false;
+              const streamedParts: string[] = [];
+              let streamedBytes = 0;
               const parent = dispatchRequest.signal ?? requestSignal;
               const operationSignal = AbortSignal.any([parent, upstream.signal]);
               const firstContent = new AbortController();
@@ -217,12 +238,24 @@ export function registerPrivateChatRoute(
                   const succeeded = await forwardProviderStream(body, bodySignal, async (event) => {
                     if (event.kind === 'usage') {
                       finalUsage = event;
+                      streamMeta.usage = event;
+                      return;
+                    }
+                    if (event.kind === 'finish') {
+                      finalFinishReason = event.finishReason;
+                      streamMeta.finishReason = event.finishReason;
                       return;
                     }
                     if (event.kind === 'content') {
                       clearTimeout(firstContentTimer);
                       sawContent = true;
                       dispatchRequest.captureResponseText?.(event.text);
+                      if (streamedBytes <= MAX_CANONICAL_RESPONSE_BYTES) {
+                        streamedBytes += Buffer.byteLength(event.text, 'utf8');
+                        if (streamedBytes <= MAX_CANONICAL_RESPONSE_BYTES) {
+                          streamedParts.push(event.text);
+                        }
+                      }
                     }
                     if (event.kind !== 'error' || sawContent) await writeEvent(event, bodySignal);
                   });
@@ -231,13 +264,38 @@ export function registerPrivateChatRoute(
                   }
                   if (succeeded !== (body.attempt.outcome === 'completed'))
                     throw new Error('Mismatched provider completion');
+                  if (
+                    succeeded &&
+                    body.attempt.outcome === 'completed' &&
+                    streamedBytes <= MAX_CANONICAL_RESPONSE_BYTES
+                  ) {
+                    const finishReason =
+                      streamMeta.finishReason ?? body.attempt.finishReason ?? 'stop';
+                    dispatchRequest.captureCacheCompletion?.({
+                      model: dispatchRequest.model,
+                      text: streamedParts.join(''),
+                      finishReason,
+                      ...(streamMeta.usage ? { usage: streamMeta.usage.usage } : {}),
+                    });
+                  }
                 } else {
                   json = await readProviderJson(body, bodySignal);
                   if ((json.kind === 'completed') !== (body.attempt.outcome === 'completed')) {
                     throw new Error('Mismatched provider completion');
                   }
                 }
-                if (json?.kind === 'completed') dispatchRequest.captureResponseText?.(json.text);
+                if (json?.kind === 'completed') {
+                  dispatchRequest.captureResponseText?.(json.text);
+                  if (body.attempt.outcome === 'completed') {
+                    const finishReason = json.finishReason ?? body.attempt.finishReason ?? 'stop';
+                    dispatchRequest.captureCacheCompletion?.({
+                      model: dispatchRequest.model,
+                      text: json.text,
+                      finishReason,
+                      ...(json.usage ? { usage: json.usage } : {}),
+                    });
+                  }
+                }
                 return body.attempt;
               } catch (error) {
                 upstream.abort();
@@ -313,6 +371,19 @@ export function registerPrivateChatRoute(
         );
 
         if (client.signal.aborted || reply.raw.destroyed) return;
+        if (outcome.cachedCompletion !== undefined) {
+          if (wantsStream) {
+            startStream();
+            for (const chunk of buildCanonicalSseChunks(id, created, outcome.cachedCompletion)) {
+              await writeWithBackpressure(reply.raw, chunk, requestSignal);
+            }
+            reply.raw.end();
+            return;
+          }
+          return reply
+            .code(200)
+            .send(buildCanonicalJsonResponse(id, created, outcome.cachedCompletion));
+        }
         if (wantsStream && outcome.attemptResult.outcome === 'completed') startStream();
         if (hijacked) {
           if (outcome.attemptResult.outcome !== 'completed' && !sentError) {
@@ -324,7 +395,7 @@ export function registerPrivateChatRoute(
               created,
               model,
               object: 'chat.completion.chunk',
-              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              choices: [{ index: 0, delta: {}, finish_reason: finalFinishReason ?? 'stop' }],
             };
             await writeWithBackpressure(
               reply.raw,
@@ -350,7 +421,11 @@ export function registerPrivateChatRoute(
           model,
           object: 'chat.completion',
           choices: [
-            { index: 0, message: { role: 'assistant', content: json.text }, finish_reason: 'stop' },
+            {
+              index: 0,
+              message: { role: 'assistant', content: json.text },
+              finish_reason: json.finishReason ?? 'stop',
+            },
           ],
           ...(json.usage ? { usage: usageFields(json.usage) } : {}),
         });

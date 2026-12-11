@@ -205,10 +205,15 @@ export function createPlaygroundChatHandler(
                   total_tokens: event.usage.inputTokens + event.usage.outputTokens,
                 },
               }
-            : {
-                ...chunk,
-                choices: [{ index: 0, delta: { content: event.text }, finish_reason: null }],
-              };
+            : event.kind === 'finish'
+              ? {
+                  ...chunk,
+                  choices: [{ index: 0, delta: {}, finish_reason: event.finishReason }],
+                }
+              : {
+                  ...chunk,
+                  choices: [{ index: 0, delta: { content: event.text }, finish_reason: null }],
+                };
       return writeWithBackpressure(reply.raw, `data: ${JSON.stringify(data)}\n\n`, eventSignal);
     };
 

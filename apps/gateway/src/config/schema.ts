@@ -29,6 +29,7 @@ const SENSITIVE_FIELD_NAMES = new Set([
   'MASTER_KEK_V2',
   'DEK',
   'API_KEY',
+  'EXACT_CACHE_HMAC_SECRET',
 ]);
 
 const strictBoolean = z.string().transform((val, ctx) => {
@@ -93,6 +94,11 @@ export const rawEnvSchema = z
     MASTER_KEK_V1: z.string().optional(),
     MASTER_KEK_V2: z.string().optional(),
     ACTIVE_KEK_VERSION: z.string().optional(),
+
+    // Dedicated HMAC-SHA256 secret for canonical exact-cache request keys (P5-F01).
+    // Must be at least 32 characters (256 bits) when supplied and is required when inference
+    // providers are enabled at gateway startup.
+    EXACT_CACHE_HMAC_SECRET: z.string().min(32).optional(),
 
     // Optional Upstream Endpoints
     UPSTREAM_ENDPOINT_URL: z
@@ -240,6 +246,24 @@ export const rawEnvSchema = z
           code: z.ZodIssueCode.custom,
           path: ['REDIS_PASSWORD'],
           message: 'Default development credentials are prohibited in production profile',
+        });
+      }
+      if (data.OPENAI_PROVIDER_ENABLED && !data.EXACT_CACHE_HMAC_SECRET) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['EXACT_CACHE_HMAC_SECRET'],
+          message: 'Production inference requires a configured EXACT_CACHE_HMAC_SECRET',
+        });
+      }
+      if (
+        data.EXACT_CACHE_HMAC_SECRET !== undefined &&
+        (new Set(data.EXACT_CACHE_HMAC_SECRET).size < 8 ||
+          /^(test|dev|changeme|placeholder|switchyard)/i.test(data.EXACT_CACHE_HMAC_SECRET))
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['EXACT_CACHE_HMAC_SECRET'],
+          message: 'Weak or placeholder EXACT_CACHE_HMAC_SECRET is prohibited in production',
         });
       }
     }

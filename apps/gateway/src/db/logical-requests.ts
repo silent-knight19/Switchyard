@@ -48,6 +48,7 @@ export interface FinalizeLogicalRequestInput {
   requestId: string;
   orgId: string;
   status: TerminalLogicalRequestStatus;
+  cacheStatus?: CacheStatus;
   finalProvider?: string | null;
   finalModel?: string | null;
   attemptCount?: number;
@@ -253,6 +254,7 @@ export async function finalizeLogicalRequest(
         ttft_ms = COALESCE($8::int, ttft_ms),
         total_latency_ms = COALESCE($9::int, total_latency_ms),
         error_code = COALESCE($10::text, error_code),
+        cache_status = COALESCE($11::text, cache_status),
         finalized_at = COALESCE(finalized_at, clock_timestamp())
       WHERE request_id = $1::uuid
         AND org_id = $2::uuid
@@ -270,6 +272,7 @@ export async function finalizeLogicalRequest(
         input.ttftMs ?? null,
         input.totalLatencyMs ?? null,
         input.errorCode ?? null,
+        input.cacheStatus ?? null,
       ],
     );
 

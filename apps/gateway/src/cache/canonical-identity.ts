@@ -27,6 +27,10 @@ export interface CanonicalRequestIdentityInput {
   readonly seed?: number | null;
   readonly redactionPolicy?: string | null;
   readonly redactionVersion?: string | null;
+  readonly privacyPolicy?: {
+    readonly storePayloads: boolean;
+    readonly piiRedactionEnabled: boolean;
+  } | null;
   readonly cacheSchemaVersion?: string;
 }
 
@@ -93,6 +97,7 @@ export function computeCanonicalRequestHmac(
     model: input.model,
     modelVersion: input.modelVersion ?? null,
     orgId: input.orgId,
+    privacyPolicy: input.privacyPolicy ?? null,
     provider: input.provider,
     redactionPolicy: input.redactionPolicy ?? null,
     redactionVersion: input.redactionVersion ?? null,

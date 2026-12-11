@@ -98,6 +98,10 @@ describe('SW-5.1.2 eligibility', () => {
       evaluateExactCacheEligibility({ ...eligibleContext(), responseCompleted: false }),
     ).toEqual({ eligible: false, reason: 'incomplete_response' });
 
+    expect(evaluateExactCacheEligibility({ ...eligibleContext(), finishReason: 'length' })).toEqual(
+      { eligible: false, reason: 'truncated_response' },
+    );
+
     expect(
       evaluateExactCacheEligibility({
         ...eligibleContext(),

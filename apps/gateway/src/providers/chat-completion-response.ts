@@ -15,7 +15,12 @@ const usageSchema = z.object({
 });
 const message = z.object({ content: z.string().nullable(), refusal: z.string().nullish() });
 const replySchema = z.object({
-  choices: z.tuple([z.object({ message })]),
+  choices: z.tuple([
+    z.object({
+      message,
+      finish_reason: z.string().nullish(),
+    }),
+  ]),
   usage: usageSchema,
 });
 const eventSchema = z.object({
@@ -23,6 +28,7 @@ const eventSchema = z.object({
     .array(
       z.object({
         delta: z.object({ content: z.string().nullish(), refusal: z.string().nullish() }),
+        finish_reason: z.string().nullish(),
       }),
     )
     .max(1),
@@ -45,6 +51,7 @@ export function normalizeChatCompletionResponse(
   const { contentType } = source;
   let usage: ProviderUsage | undefined;
   let cached = 0;
+  let finishReason: string | undefined;
   const recordUsage = (value: z.infer<typeof usageSchema>) => {
     usage = usageCounts(value);
     cached = value.prompt_tokens_details?.cached_tokens ?? 0;
@@ -56,10 +63,12 @@ export function normalizeChatCompletionResponse(
     const reply = replySchema.parse(await readJsonBody(source, signal));
     const counts = recordUsage(reply.usage);
     const { content, refusal } = reply.choices[0].message;
+    finishReason = reply.choices[0].finish_reason ?? undefined;
     yield encoder.encode(
       JSON.stringify({
         kind: 'completed',
         text: content ?? refusal ?? '',
+        ...(finishReason ? { finishReason } : {}),
         usage: counts,
       }),
     );
@@ -71,9 +80,14 @@ export function normalizeChatCompletionResponse(
     const parser = new SseParser((frame) => {
       if (frame.kind === 'done') return;
       const event = eventSchema.parse(JSON.parse(frame.data));
-      const delta = event.choices[0]?.delta;
+      const choice = event.choices[0];
+      const delta = choice?.delta;
       const text = delta?.content ?? delta?.refusal;
       if (text) batch.push({ kind: 'content', text });
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason;
+        batch.push({ kind: 'finish', finishReason: choice.finish_reason });
+      }
       if (event.usage) {
         if (usage) throw new Error('Duplicate provider usage');
         batch.push({ kind: 'usage', usage: recordUsage(event.usage) });
@@ -113,6 +127,7 @@ export function normalizeChatCompletionResponse(
           : null,
         durationMs: Math.round(performance.now() - start),
         errorCode: null,
+        ...(finishReason ? { finishReason } : {}),
       };
     },
   };

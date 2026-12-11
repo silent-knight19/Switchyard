@@ -11,6 +11,8 @@ import {
 import { GatewayRecovery } from './recovery/gateway-recovery.js';
 import { randomUUID } from 'node:crypto';
 import { AdmissionOrchestrator } from './services/admission-orchestrator.js';
+import { ExactCacheRepository } from './cache/exact-cache-repo.js';
+import { createPgExactCacheStore, ExactCacheService } from './cache/exact-cache-service.js';
 import { SyntheticMockDispatcher } from './providers/synthetic-mock.js';
 import { createAttemptPersistenceQueue } from './worker/persistence-worker.js';
 import { loadConfig, type GatewayConfig } from './config/index.js';
@@ -58,6 +60,7 @@ export interface RunningGatewayServerContext extends GatewayServerContext {
   gatewayEpoch: bigint;
   redisGeneration: string;
   syntheticAdmission?: AdmissionOrchestrator;
+  exactCache?: ExactCacheService;
   recovery: GatewayRecovery;
   fencing: HeartbeatFencingManager;
 }
@@ -201,6 +204,7 @@ export async function startServer(
   let redisGeneration: string;
   let recovery: GatewayRecovery;
   let syntheticAdmission: AdmissionOrchestrator | undefined;
+  let exactCache: ExactCacheService | undefined;
   let fencing: HeartbeatFencingManager;
   try {
     if (config.NODE_ENV === 'production' && config.GATEWAY_STARTUP_PASSWORD === undefined) {
@@ -260,6 +264,21 @@ export async function startServer(
     }
 
     if (config.MOCK_PROVIDER_ENABLED || config.OPENAI_PROVIDER_ENABLED) {
+      if (!config.EXACT_CACHE_HMAC_SECRET) {
+        throw new StartupError(
+          'MISSING_EXACT_CACHE_SECRET',
+          'Exact cache requires a configured EXACT_CACHE_HMAC_SECRET when inference providers are enabled',
+        );
+      }
+      const gatewayInstanceId = randomUUID();
+      const exactCacheRepo = new ExactCacheRepository(context.postgres.pool);
+      const exactCacheStore = createPgExactCacheStore(exactCacheRepo, context.postgres.pool, {
+        gatewayInstanceId,
+        gatewayEpoch: session.epoch,
+      });
+      exactCache = new ExactCacheService(exactCacheStore, config.EXACT_CACHE_HMAC_SECRET, {
+        isHealthy: () => !lifecycle.isFenced() && !fencing.isFenced(),
+      });
       const persistenceQueue = createAttemptPersistenceQueue({
         host: config.REDIS_HOST,
         port: config.REDIS_PORT,
@@ -278,13 +297,14 @@ export async function startServer(
         context.redis.redis,
         dispatcher,
         {
-          gatewayInstanceId: randomUUID(),
+          gatewayInstanceId,
           gatewayEpoch: session.epoch,
           recovery,
           fencing,
           concurrencyLimits: { global: 64, org: 16, provider: 64 },
           persistenceQueue,
           enabledProviders,
+          exactCache,
           ...(config.MOCK_FALLBACK_ENABLED && config.MOCK_PROVIDER_ENABLED
             ? { mockFallbackEnabled: true }
             : {}),
@@ -347,5 +367,6 @@ export async function startServer(
     fencing,
     recovery,
     ...(syntheticAdmission ? { syntheticAdmission } : {}),
+    ...(exactCache ? { exactCache } : {}),
   };
 }

@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import type pg from 'pg';
 import {
   computeCanonicalRequestHmac,
   type CanonicalRequestIdentityInput,
@@ -7,6 +9,25 @@ import {
   type ExactCacheEligibilityContext,
   type ExactCacheIneligibleReason,
 } from './eligibility.js';
+import type { ExactCacheRepository } from './exact-cache-repo.js';
+import { admitLogicalRequest, finalizeLogicalRequest } from '../db/logical-requests.js';
+
+export const CANONICAL_CACHE_FORMAT_VERSION = 1;
+
+export const CachedCanonicalCompletionSchema = z
+  .object({
+    model: z.string().min(1),
+    text: z.string(),
+    finishReason: z.string().min(1).optional(),
+    usage: z
+      .object({
+        inputTokens: z.number().int().nonnegative(),
+        outputTokens: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 export interface CachedCanonicalCompletion {
   readonly model: string;
@@ -21,9 +42,12 @@ export interface CachedCanonicalCompletion {
 export interface StoreExactCacheEntry {
   readonly orgId: string;
   readonly requestHmac: string;
+  readonly provider?: string;
   readonly model: string;
+  readonly contextVersion?: string;
   readonly completion: CachedCanonicalCompletion;
   readonly responseBytes: number;
+  readonly ttlMs?: number;
 }
 
 export interface RecordExactHitInput {
@@ -160,7 +184,9 @@ export class ExactCacheService {
     }
   }
 
-  async lookupAndRecordHit(params: ExactCacheLookupParams): Promise<ExactCacheLookupResult> {
+  async lookup(
+    params: Omit<ExactCacheLookupParams, 'requestId' | 'virtualKeyId'>,
+  ): Promise<ExactCacheLookupResult> {
     this.assertHealthy();
 
     const eligibility = evaluateExactCacheEligibility(params.eligibility);
@@ -175,19 +201,31 @@ export class ExactCacheService {
       return { status: 'miss', requestHmac };
     }
 
-    await this.store.recordExactHitLogicalRequest({
-      requestId: params.requestId,
-      orgId: params.identity.orgId,
-      virtualKeyId: params.virtualKeyId,
-      model: cached.model,
-      requestHmac,
-    });
-
     return {
       status: 'hit',
       requestHmac,
       completion: cached,
     };
+  }
+
+  async lookupAndRecordHit(params: ExactCacheLookupParams): Promise<ExactCacheLookupResult> {
+    const result = await this.lookup({
+      identity: params.identity,
+      eligibility: params.eligibility,
+    });
+    if (result.status !== 'hit') {
+      return result;
+    }
+
+    await this.store.recordExactHitLogicalRequest({
+      requestId: params.requestId,
+      orgId: params.identity.orgId,
+      virtualKeyId: params.virtualKeyId,
+      model: result.completion.model,
+      requestHmac: result.requestHmac,
+    });
+
+    return result;
   }
 
   async storeIfEligible(params: ExactCacheStoreParams): Promise<boolean> {
@@ -198,6 +236,7 @@ export class ExactCacheService {
     const responseBytes = Buffer.byteLength(JSON.stringify(params.completion), 'utf8');
     const eligibility = evaluateExactCacheEligibility({
       ...params.eligibility,
+      finishReason: params.eligibility.finishReason ?? params.completion.finishReason ?? 'stop',
       responseBytes,
     });
     if (!eligibility.eligible) {
@@ -208,10 +247,71 @@ export class ExactCacheService {
     await this.store.storeExactCache({
       orgId: params.identity.orgId,
       requestHmac,
+      provider: params.identity.provider,
       model: params.completion.model,
+      contextVersion: params.identity.capabilityVersion ?? params.identity.modelVersion ?? '1',
       completion: params.completion,
       responseBytes,
     });
     return true;
   }
+}
+
+export function createPgExactCacheStore(
+  repo: ExactCacheRepository,
+  pool: pg.Pool,
+  gatewayIdentity?: { readonly gatewayInstanceId: string; readonly gatewayEpoch: bigint },
+): ExactCacheStore {
+  return {
+    async lookupExactCache(orgId, requestHmac) {
+      const entry = await repo.lookup(orgId, requestHmac, CANONICAL_CACHE_FORMAT_VERSION);
+      if (!entry) return null;
+      const parsed = CachedCanonicalCompletionSchema.safeParse(entry.canonicalResponse);
+      if (!parsed.success) return null;
+      return {
+        model: parsed.data.model,
+        text: parsed.data.text,
+        ...(parsed.data.finishReason !== undefined
+          ? { finishReason: parsed.data.finishReason }
+          : {}),
+        ...(parsed.data.usage !== undefined ? { usage: parsed.data.usage } : {}),
+      };
+    },
+    async storeExactCache(entry) {
+      await repo.upsert({
+        orgId: entry.orgId,
+        requestHmac: entry.requestHmac,
+        provider: entry.provider ?? 'unknown',
+        model: entry.model,
+        contextVersion: entry.contextVersion ?? '1',
+        canonicalResponse: entry.completion,
+        cacheFormatVersion: CANONICAL_CACHE_FORMAT_VERSION,
+        ...(entry.ttlMs !== undefined ? { ttlMs: entry.ttlMs } : {}),
+      });
+    },
+    async recordExactHitLogicalRequest(input) {
+      if (!gatewayIdentity) {
+        throw new Error('Gateway identity required for standalone recordExactHitLogicalRequest');
+      }
+      await admitLogicalRequest(pool, {
+        requestId: input.requestId,
+        orgId: input.orgId,
+        virtualKeyId: input.virtualKeyId,
+        gatewayInstanceId: gatewayIdentity.gatewayInstanceId,
+        gatewayEpoch: gatewayIdentity.gatewayEpoch,
+        requestedModel: input.model,
+        cacheStatus: 'exact_hit',
+        deadlineAt: new Date(Date.now() + 60_000),
+      });
+      await finalizeLogicalRequest(pool, {
+        requestId: input.requestId,
+        orgId: input.orgId,
+        status: 'completed',
+        cacheStatus: 'exact_hit',
+        finalModel: input.model,
+        attemptCount: 0,
+        httpStatus: 200,
+      });
+    },
+  };
 }

@@ -75,4 +75,32 @@ describe('SW-4.7.2 Production Configuration & Trust Boundaries', () => {
     );
     expect(loopbackOrigin.success).toBe(false);
   });
+
+  it('validates EXACT_CACHE_HMAC_SECRET length and production inference requirements', () => {
+    const shortSecret = rawEnvSchema.safeParse(
+      makeValidProductionEnv({ EXACT_CACHE_HMAC_SECRET: 'too-short' }),
+    );
+    expect(shortSecret.success).toBe(false);
+
+    const weakProdSecret = rawEnvSchema.safeParse(
+      makeValidProductionEnv({
+        OPENAI_PROVIDER_ENABLED: 'true',
+        EXACT_CACHE_HMAC_SECRET: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      }),
+    );
+    expect(weakProdSecret.success).toBe(false);
+
+    const missingInProdOpenAi = rawEnvSchema.safeParse(
+      makeValidProductionEnv({ OPENAI_PROVIDER_ENABLED: 'true' }),
+    );
+    expect(missingInProdOpenAi.success).toBe(false);
+
+    const validProdOpenAi = rawEnvSchema.safeParse(
+      makeValidProductionEnv({
+        OPENAI_PROVIDER_ENABLED: 'true',
+        EXACT_CACHE_HMAC_SECRET: 'fixture-exact-cache-hmac-key-0123456789',
+      }),
+    );
+    expect(validProdOpenAi.success).toBe(true);
+  });
 });

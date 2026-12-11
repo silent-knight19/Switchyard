@@ -14,8 +14,15 @@ import {
   calculateTokenCostMicrodollars,
   MOCK_DETERMINISTIC_MODEL,
   MOCK_FALLBACK_MODEL,
+  PRICING_TABLE_VERSION,
   type ModelPricingEntry,
 } from '@switchyard/shared';
+import { ExactCacheService, type CachedCanonicalCompletion } from '../cache/exact-cache-service.js';
+import {
+  evaluateExactCacheEligibility,
+  type ExactCacheEligibilityContext,
+} from '../cache/eligibility.js';
+import type { CanonicalRequestIdentityInput } from '../cache/canonical-identity.js';
 import type { VirtualKeyPolicy, VirtualKeyPrincipal } from '../auth/authorization.js';
 import {
   assertPreDispatchEligible,
@@ -83,6 +90,7 @@ export interface AdmissionProcess {
   readonly mockFallbackEnabled?: boolean;
   readonly fallbackModels?: Readonly<Record<string, string>>;
   readonly concurrencyLimits: Required<Omit<ConcurrencyLimits, 'virtualKey'>>;
+  readonly exactCache?: ExactCacheService;
 }
 
 export class AdmissionRejectedError extends Error {
@@ -130,6 +138,7 @@ export interface AdmitAndDispatchInput {
   readonly rawBody: unknown;
   readonly rawBodyBytes: number;
   readonly validationPolicy?: RequestValidationPolicy;
+  readonly cacheControlHeader?: string | readonly string[] | null;
   readonly leaseTtlMs: number;
   readonly deadlineAt: Date;
   readonly hardDeadlineAt: Date;
@@ -142,6 +151,7 @@ export interface AdmitAndDispatchResult {
   readonly billingPeriod: string;
   readonly logicalRequest: LogicalRequestRecord;
   readonly attemptResult: NormalizedAttemptResult;
+  readonly cachedCompletion?: CachedCanonicalCompletion;
 }
 
 export class GatewayAttemptFinalizer implements AttemptFinalizer {
@@ -287,6 +297,7 @@ export class AdmissionOrchestrator {
     input: AdmitAndDispatchInput,
     dispatcher: SyntheticDispatcher,
   ): Promise<AdmitAndDispatchResult> {
+    const dispatchStartedAt = performance.now();
     const { principal } = input;
     const { orgId, keyId: virtualKeyId, keyPolicy } = principal;
     const { gatewayEpoch, gatewayInstanceId, fencing } = this.processState;
@@ -407,6 +418,38 @@ export class AdmissionOrchestrator {
         attemptId: primaryId,
         refundableTokens: outputTokens,
       });
+      const cacheIdentity: CanonicalRequestIdentityInput | undefined = this.processState.exactCache
+        ? buildCanonicalCacheIdentity({
+            orgId,
+            pricing: primaryPricing,
+            request: normalizedValidated,
+            outputTokens,
+            redact,
+            storePayloads: keyPolicy.storePayloads,
+          })
+        : undefined;
+      const cacheEligibility: ExactCacheEligibilityContext | undefined = this.processState
+        .exactCache
+        ? {
+            exactCacheEnabled: keyPolicy.exactCacheEnabled,
+            storePayloads: keyPolicy.storePayloads,
+            cacheControlHeader: input.cacheControlHeader,
+            isTextOnly: normalizedValidated.messages.every(
+              (m) => m.role !== 'tool' && typeof m.content === 'string',
+            ),
+            temperature: normalizedValidated.temperature ?? null,
+            seed: null,
+            seedSupported: false,
+            validModelCapability: true,
+          }
+        : undefined;
+      const initialCacheStatus =
+        cacheEligibility === undefined
+          ? 'miss'
+          : evaluateExactCacheEligibility(cacheEligibility).eligible
+            ? 'miss'
+            : 'bypass';
+
       // SW-2.6.1: Persist durable logical request row (sets immutable UTC billing_period)
       const logicalRequest = await admitLogicalRequest(this.pool, {
         requestId,
@@ -415,9 +458,160 @@ export class AdmissionOrchestrator {
         gatewayInstanceId,
         gatewayEpoch,
         requestedModel: primaryModel,
+        cacheStatus: initialCacheStatus,
         piiRedactedCount: prepared.count,
         deadlineAt: input.deadlineAt,
       });
+
+      if (
+        this.processState.exactCache &&
+        cacheIdentity &&
+        cacheEligibility &&
+        initialCacheStatus === 'miss'
+      ) {
+        const lookupResult = await this.processState.exactCache.lookup({
+          identity: cacheIdentity,
+          eligibility: cacheEligibility,
+        });
+        if (lookupResult.status === 'hit') {
+          let policyInvalidated = false;
+          try {
+            assertPreDispatchEligible({ fencing, hardDeadlineAt });
+            input.signal?.throwIfAborted();
+            await withTenant(this.pool, orgId, async (client) => {
+              await verifyAdmissionFencing(client, {
+                expectedEpoch: gatewayEpoch,
+                orgId,
+                virtualKeyId,
+              });
+              const policyRes = await client.query<{
+                allowed_models: string[];
+                exact_cache_enabled: boolean;
+                store_payloads: boolean;
+                pii_redaction_enabled: boolean;
+              }>(
+                `SELECT allowed_models, exact_cache_enabled, store_payloads, pii_redaction_enabled
+                 FROM public.virtual_keys
+                 WHERE id = $1 AND org_id = $2`,
+                [virtualKeyId, orgId],
+              );
+              const currentPolicy = policyRes.rows[0];
+              if (!currentPolicy) {
+                throw new VirtualKeyNotFoundError(virtualKeyId);
+              }
+              if (
+                !isModelAllowed(primaryProvider, primaryModel, {
+                  allowedModels: currentPolicy.allowed_models,
+                  requireAllowlist: true,
+                })
+              ) {
+                throw new PolicyError({
+                  code: 'MODEL_NOT_SUPPORTED',
+                  message: 'Model is not authorized',
+                  httpStatus: 400,
+                  retryable: false,
+                });
+              }
+              if (
+                !currentPolicy.exact_cache_enabled ||
+                !currentPolicy.store_payloads ||
+                (currentPolicy.pii_redaction_enabled && !redact)
+              ) {
+                policyInvalidated = true;
+              }
+            });
+            await verifyGlobalAdmissionState(this.redis, gatewayEpoch);
+            assertPreDispatchEligible({ fencing, hardDeadlineAt });
+            input.signal?.throwIfAborted();
+          } catch (err) {
+            const { code, httpStatus } =
+              err instanceof PolicyError
+                ? { code: err.code, httpStatus: err.httpStatus }
+                : classifyPgAdmissionError(err);
+            const isAbort =
+              err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+            const finalStatus = isAbort
+              ? input.signal?.aborted
+                ? 'client_aborted'
+                : 'failed'
+              : 'failed';
+            await finalizeLogicalRequest(this.pool, {
+              requestId,
+              orgId,
+              status: finalStatus,
+              attemptCount: 0,
+              httpStatus: isAbort ? (input.signal?.aborted ? 499 : 504) : httpStatus,
+              errorCode: isAbort
+                ? input.signal?.aborted
+                  ? 'CLIENT_ABORTED'
+                  : 'UPSTREAM_TIMEOUT'
+                : code,
+            }).catch(() => {});
+            await primaryPermit({
+              outcome: 'client_aborted',
+              httpStatus: null,
+              tokensIn: null,
+              tokensOut: null,
+              durationMs: 0,
+              actualCostMicrodollars: null,
+              errorCode: null,
+            }).catch(() => {});
+            if (err instanceof PolicyError || isAbort) {
+              throw err;
+            }
+            throw new AdmissionRejectedError({
+              code,
+              message: 'Cache-hit admission verification failed',
+              httpStatus,
+              requestId,
+            });
+          }
+
+          if (!policyInvalidated) {
+            await this.rateLimits
+              .refundTpm(virtualKeyId, primaryId, outputTokens, tpm)
+              .catch(() => {});
+            await primaryPermit({
+              outcome: 'client_aborted',
+              httpStatus: null,
+              tokensIn: null,
+              tokensOut: null,
+              durationMs: 0,
+              actualCostMicrodollars: null,
+              errorCode: null,
+            }).catch(() => {});
+            const durationMs = Math.max(0, Math.round(performance.now() - dispatchStartedAt));
+            const finalized = await finalizeLogicalRequest(this.pool, {
+              requestId,
+              orgId,
+              status: 'completed',
+              cacheStatus: 'exact_hit',
+              finalProvider: primaryProvider,
+              finalModel: primaryModel,
+              attemptCount: 0,
+              httpStatus: 200,
+              totalLatencyMs: durationMs,
+              errorCode: null,
+            });
+            return {
+              requestId,
+              attemptId: primaryId,
+              billingPeriod: logicalRequest.billingPeriod,
+              logicalRequest: finalized.request,
+              attemptResult: {
+                outcome: 'completed',
+                httpStatus: 200,
+                tokensIn: 0,
+                tokensOut: 0,
+                durationMs,
+                actualCostMicrodollars: 0n,
+                errorCode: null,
+              },
+              cachedCompletion: lookupResult.completion,
+            };
+          }
+        }
+      }
 
       const control = orgPeriodControlKeys(orgId, logicalRequest.billingPeriod);
       const [activeGeneration, budgetGate] = await this.redis.mget(
@@ -594,6 +788,7 @@ export class AdmissionOrchestrator {
         };
 
         let capture: PayloadCapture | undefined;
+        let capturedCompletion: CachedCanonicalCompletion | undefined;
         // SW-2.6.2 step 5: Final dispatch eligibility / deadline checks
         let attemptResult: NormalizedAttemptResult;
         const controller = new AbortController();
@@ -633,6 +828,15 @@ export class AdmissionOrchestrator {
               hardDeadlineAt,
               payload,
               ...(capture ? { captureResponseText: (text: string) => capture?.append(text) } : {}),
+              ...(this.processState.exactCache &&
+              attemptNumber === 1 &&
+              initialCacheStatus === 'miss'
+                ? {
+                    captureCacheCompletion: (completion: CachedCanonicalCompletion) => {
+                      capturedCompletion = completion;
+                    },
+                  }
+                : {}),
               signal,
             });
           } catch {
@@ -689,6 +893,7 @@ export class AdmissionOrchestrator {
           model: attemptModel,
           attemptResult,
           capture,
+          capturedCompletion,
         };
       };
 
@@ -786,6 +991,7 @@ export class AdmissionOrchestrator {
         model,
         attemptResult,
         capture,
+        capturedCompletion,
       } = last;
 
       // SW-2.6.4: Finalize logical request
@@ -800,6 +1006,55 @@ export class AdmissionOrchestrator {
         totalLatencyMs: attemptResult.durationMs,
         errorCode: attemptResult.errorCode,
       });
+
+      if (
+        this.processState.exactCache &&
+        cacheIdentity &&
+        cacheEligibility &&
+        initialCacheStatus === 'miss' &&
+        attemptNumber === 1 &&
+        finalProvider === primaryProvider &&
+        model === primaryModel &&
+        attemptResult.outcome === 'completed' &&
+        capturedCompletion !== undefined
+      ) {
+        const canStore = await withTenant(this.pool, orgId, async (client) => {
+          const policyRes = await client.query<{
+            exact_cache_enabled: boolean;
+            store_payloads: boolean;
+            revoked_at: Date | string | null;
+          }>(
+            `SELECT exact_cache_enabled, store_payloads, revoked_at
+             FROM public.virtual_keys
+             WHERE id = $1 AND org_id = $2`,
+            [virtualKeyId, orgId],
+          );
+          const current = policyRes.rows[0];
+          return Boolean(
+            current &&
+            current.revoked_at === null &&
+            current.exact_cache_enabled &&
+            current.store_payloads,
+          );
+        }).catch(() => false);
+
+        if (canStore) {
+          await this.processState.exactCache
+            .storeIfEligible({
+              identity: cacheIdentity,
+              eligibility: {
+                ...cacheEligibility,
+                responseCompleted: true,
+                finishReason:
+                  capturedCompletion.finishReason ?? attemptResult.finishReason ?? 'stop',
+              },
+              completion: capturedCompletion,
+            })
+            .catch(() => {
+              // Optional cache write must not turn a settled attempt into a failed response.
+            });
+        }
+      }
 
       if (capture) {
         const trace = capture;
@@ -909,4 +1164,48 @@ function mapAttemptOutcomeToLogicalStatus(outcome: AttemptOutcome): TerminalLogi
     case 'mid_stream_error':
       return 'failed';
   }
+}
+
+function buildCanonicalCacheIdentity(params: {
+  orgId: string;
+  pricing: ModelPricingEntry;
+  request: {
+    model: string;
+    messages: readonly { role: string; content: string; name?: string | undefined }[];
+    max_tokens?: number | undefined;
+    temperature?: number | undefined;
+  };
+  outputTokens: number;
+  redact: boolean;
+  storePayloads: boolean;
+}): CanonicalRequestIdentityInput {
+  const { orgId, pricing, request, outputTokens, redact, storePayloads } = params;
+  const systemInstructions = request.messages
+    .filter((m) => m.role === 'system')
+    .map((m) => m.content);
+  const reasoningMode = pricing.provider === 'openai' ? 'none' : String(pricing.supportsReasoning);
+
+  return {
+    orgId,
+    provider: pricing.provider,
+    model: pricing.modelId,
+    modelVersion: `${PRICING_TABLE_VERSION}:${pricing.effectiveDate}:${pricing.lastVerified}`,
+    capabilityVersion: `maxOut=${outputTokens}:cap=${pricing.maxOutputTokens}:reasoning=${reasoningMode}:streaming=${String(pricing.supportsStreaming)}:seed=false`,
+    messages: request.messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+      ...(m.name !== undefined ? { name: m.name } : {}),
+    })),
+    systemInstructions: systemInstructions.length > 0 ? systemInstructions : null,
+    responseFormat: null,
+    maxTokens: outputTokens,
+    temperature: request.temperature ?? null,
+    seed: null,
+    redactionPolicy: redact ? 'pii_mask_v1' : 'none',
+    redactionVersion: redact ? '1' : null,
+    privacyPolicy: {
+      storePayloads,
+      piiRedactionEnabled: redact,
+    },
+  };
 }
