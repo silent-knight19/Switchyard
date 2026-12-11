@@ -1,9 +1,5 @@
 import type pg from 'pg';
-import {
-  GEMINI_FLASH_LITE_MODEL,
-  GROQ_LLAMA_70B_MODEL,
-  OPENAI_CHAT_MODEL,
-} from '@switchyard/shared';
+import { GatewayError, resolveModelPricing, type ModelPricingEntry } from '@switchyard/shared';
 import type { OpenSyntheticResponse } from '../proxy/chat-transport.js';
 import { PolicyError } from '../policies/ip-throttle.js';
 import type { EnvelopeVault } from '../vault/envelope.js';
@@ -12,20 +8,21 @@ import { groqResponseSource } from './groq-chat.js';
 import { openAiResponseSource } from './openai-chat.js';
 import { createProviderCredentialLoader } from './openai-credential.js';
 
+export type RuntimeProviderId = 'mock' | 'openai' | 'gemini' | 'groq';
+
 export interface RuntimeDispatchOptions {
   pool?: pg.Pool;
   vault?: EnvelopeVault;
   openAiEnabled?: boolean;
   geminiEnabled?: boolean;
   groqEnabled?: boolean;
-  fallbackSource?: OpenSyntheticResponse;
-  sources?: Partial<Record<'openai' | 'gemini' | 'groq', OpenSyntheticResponse>>;
+  sources?: Partial<Record<RuntimeProviderId, OpenSyntheticResponse>>;
 }
 
 export function createRuntimeResponseSource(
   options: RuntimeDispatchOptions,
 ): OpenSyntheticResponse {
-  const { pool, vault, fallbackSource, sources = {} } = options;
+  const { pool, vault, sources = {} } = options;
 
   const openAiSource =
     sources.openai ??
@@ -45,38 +42,57 @@ export function createRuntimeResponseSource(
       ? groqResponseSource(createProviderCredentialLoader(pool, vault, 'groq'))
       : undefined);
 
+  const resolvedSources: Partial<Record<RuntimeProviderId, OpenSyntheticResponse>> = {
+    ...(sources.mock ? { mock: sources.mock } : {}),
+    ...(openAiSource ? { openai: openAiSource } : {}),
+    ...(geminiSource ? { gemini: geminiSource } : {}),
+    ...(groqSource ? { groq: groqSource } : {}),
+  };
+
   return async (request, stream) => {
-    const model = request.payload?.model ?? request.model;
-    let primary: OpenSyntheticResponse | undefined;
-
-    if (model === GEMINI_FLASH_LITE_MODEL.modelId) {
-      primary = geminiSource;
-    } else if (model === GROQ_LLAMA_70B_MODEL.modelId) {
-      primary = groqSource;
-    } else if (model === OPENAI_CHAT_MODEL.modelId) {
-      primary = openAiSource;
-    }
-
-    if (primary) {
-      try {
-        return await primary(request, stream);
-      } catch (err) {
-        if (fallbackSource && err instanceof PolicyError && err.retryable) {
-          return fallbackSource(request, stream);
-        }
-        throw err;
+    const requestedModel = request.payload?.model ?? request.model;
+    let pricing: ModelPricingEntry;
+    try {
+      pricing = resolveModelPricing(requestedModel, request.provider || undefined);
+    } catch (err) {
+      if (err instanceof GatewayError) {
+        throw new PolicyError({
+          code: 'INVALID_REQUEST',
+          message: 'Unsupported model or parameter',
+          httpStatus: 400,
+          retryable: false,
+        });
       }
+      throw err;
     }
 
-    if (fallbackSource) {
-      return fallbackSource(request, stream);
+    if (request.provider && request.provider !== pricing.provider) {
+      throw new PolicyError({
+        code: 'INVALID_REQUEST',
+        message: 'Provider does not match requested model',
+        httpStatus: 400,
+        retryable: false,
+      });
     }
 
-    throw new PolicyError({
-      code: 'INVALID_REQUEST',
-      message: 'Unsupported model or parameter',
-      httpStatus: 400,
-      retryable: false,
-    });
+    const source = resolvedSources[pricing.provider as RuntimeProviderId];
+    if (!source) {
+      throw new PolicyError({
+        code: 'PROVIDER_UNAVAILABLE',
+        message: `Provider '${pricing.provider}' is not enabled`,
+        httpStatus: 503,
+        retryable: false,
+      });
+    }
+
+    return source(
+      {
+        ...request,
+        provider: pricing.provider,
+        model: pricing.modelId,
+        ...(request.payload ? { payload: { ...request.payload, model: pricing.modelId } } : {}),
+      },
+      stream,
+    );
   };
 }

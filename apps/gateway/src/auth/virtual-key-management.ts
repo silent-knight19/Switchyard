@@ -565,7 +565,8 @@ export class VirtualKeyManagementService {
             pii_redaction_enabled,
             store_payloads
           FROM virtual_keys
-          WHERE (created_at, id) < ($1::timestamptz, $2::uuid)
+          WHERE key_prefix NOT LIKE 'pg_ephem_%'
+            AND (created_at, id) < ($1::timestamptz, $2::uuid)
           ORDER BY created_at DESC, id DESC
           LIMIT $3
         `;
@@ -588,6 +589,7 @@ export class VirtualKeyManagementService {
             pii_redaction_enabled,
             store_payloads
           FROM virtual_keys
+          WHERE key_prefix NOT LIKE 'pg_ephem_%'
           ORDER BY created_at DESC, id DESC
           LIMIT $1
         `;
