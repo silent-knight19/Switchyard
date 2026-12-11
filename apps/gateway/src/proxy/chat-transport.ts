@@ -17,6 +17,12 @@ import {
 } from '../services/admission-orchestrator.js';
 import { PolicyError } from '../policies/ip-throttle.js';
 import {
+  ExactCacheFailClosedError,
+  type ExactCacheService,
+  buildCanonicalJsonResponse,
+  buildCanonicalSseChunks,
+} from '../cache/exact-cache-service.js';
+import {
   forwardProviderStream,
   readProviderJson,
   withAbort,
@@ -100,6 +106,7 @@ export function registerPrivateChatRoute(
   admission: Pick<AdmissionOrchestrator, 'admitAndDispatch'>,
   open: OpenSyntheticResponse,
   trustedOrigin: string,
+  exactCache?: ExactCacheService,
 ): void {
   const shutdown = new AbortController();
   app.addHook('preClose', async () =>
@@ -148,6 +155,78 @@ export function registerPrivateChatRoute(
 
       const id = `chatcmpl-${randomUUID()}`;
       const created = Math.floor(Date.now() / 1000);
+      const bodyObj =
+        request.body && typeof request.body === 'object' && !Array.isArray(request.body)
+          ? (request.body as Record<string, unknown>)
+          : null;
+      const cacheMessages = Array.isArray(bodyObj?.messages)
+        ? (bodyObj.messages as Array<{ role: string; content: unknown }>)
+        : null;
+      const isTextOnly =
+        cacheMessages !== null &&
+        cacheMessages.every(
+          (m) => m && typeof m.role === 'string' && typeof m.content === 'string',
+        );
+      const cacheIdentity =
+        exactCache && bodyObj && typeof bodyObj.model === 'string' && cacheMessages
+          ? {
+              orgId: principal.orgId,
+              provider: 'openai',
+              model: bodyObj.model,
+              messages: cacheMessages,
+              tools: bodyObj.tools,
+              toolPolicy: bodyObj.tool_choice,
+              responseFormat: bodyObj.response_format,
+              maxTokens: typeof bodyObj.max_tokens === 'number' ? bodyObj.max_tokens : null,
+              temperature: typeof bodyObj.temperature === 'number' ? bodyObj.temperature : null,
+              seed: typeof bodyObj.seed === 'number' ? bodyObj.seed : null,
+              redactionPolicy: policy.data.piiRedactionEnabled ? 'pii_v1' : 'none',
+            }
+          : null;
+      const cacheEligibility =
+        exactCache && cacheIdentity
+          ? {
+              exactCacheEnabled: policy.data.exactCacheEnabled,
+              storePayloads: policy.data.storePayloads,
+              cacheControlHeader: request.headers['cache-control'],
+              isTextOnly,
+              temperature: cacheIdentity.temperature,
+              seed: cacheIdentity.seed,
+              seedSupported: true,
+              validModelCapability:
+                policy.data.allowedModels.length === 0 ||
+                policy.data.allowedModels.includes(cacheIdentity.model),
+            }
+          : null;
+
+      if (exactCache && cacheIdentity && cacheEligibility) {
+        try {
+          const lookup = await exactCache.lookupAndRecordHit({
+            requestId: id,
+            virtualKeyId: principal.keyId,
+            identity: cacheIdentity,
+            eligibility: cacheEligibility,
+          });
+          if (lookup.status === 'hit') {
+            if (wantsStream) {
+              setupSse(reply, request.headers.origin === trustedOrigin ? trustedOrigin : undefined);
+              for (const chunk of buildCanonicalSseChunks(id, created, lookup.completion)) {
+                await writeWithBackpressure(reply.raw, chunk, requestSignal);
+              }
+              reply.raw.end();
+              return;
+            }
+            return reply
+              .code(200)
+              .send(buildCanonicalJsonResponse(id, created, lookup.completion));
+          }
+        } catch (error) {
+          if (error instanceof ExactCacheFailClosedError) {
+            return reply.code(503).send({ error: { code: 'EXACT_CACHE_FAIL_CLOSED' } });
+          }
+          throw error;
+        }
+      }
       let model = '';
       let hijacked = false;
       let sentError = false;
