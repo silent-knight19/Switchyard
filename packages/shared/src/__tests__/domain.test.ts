@@ -5,10 +5,12 @@ import {
   GatewayError,
   LOGICAL_REQUEST_STATES,
   MOCK_DETERMINISTIC_MODEL,
+  OPENAI_CHAT_MODEL,
   PROVIDER_ATTEMPT_STATUSES,
   REDIS_ATTEMPT_STATES,
   getModelPricing,
   hasModelPricing,
+  resolveModelPricing,
 } from '../index.js';
 
 describe('SW-2.1.2 shared domain contracts', () => {
@@ -67,5 +69,12 @@ describe('SW-2.1.2 shared domain contracts', () => {
 
     expect(hasModelPricing('unknown', 'gpt-99')).toBe(false);
     expect(() => getModelPricing('unknown', 'gpt-99')).toThrow(GatewayError);
+
+    expect(resolveModelPricing('gpt-5.4-mini-2026-03-17')).toEqual(OPENAI_CHAT_MODEL);
+    expect(resolveModelPricing('openai:gpt-5.4-mini-2026-03-17')).toEqual(OPENAI_CHAT_MODEL);
+    expect(resolveModelPricing('mock-deterministic-v1', 'openai')).toEqual(
+      MOCK_DETERMINISTIC_MODEL,
+    );
+    expect(() => resolveModelPricing('unknown-model')).toThrow(GatewayError);
   });
 });

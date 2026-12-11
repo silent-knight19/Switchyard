@@ -80,7 +80,7 @@ function runSubprocess(
 
 describe('SW-1.8.4 Stage D: Production Isolation and Acceptance Suite', () => {
   let harness: MockTestHarness;
-  const testSecret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; // gitleaks:allow
+  const testSecret = 'a'.repeat(64);
 
   beforeAll(async () => {
     harness = await createMockHarness({ controlSecret: testSecret });
@@ -361,7 +361,7 @@ describe('SW-1.8.4 Stage D: Production Isolation and Acceptance Suite', () => {
     });
 
     it('8.2.7 control secret is never reflected in error messages or responses', async () => {
-      const canarySecret = 'a1b2c3d4e5f6'.repeat(5) + '1234'; // gitleaks:allow
+      const canarySecret = 'b'.repeat(64);
       const res = await fetch(`${harness.url}/__test/abort-observations`, {
         headers: { Authorization: `Bearer ${canarySecret}` },
       });

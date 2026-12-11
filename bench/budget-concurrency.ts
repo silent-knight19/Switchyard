@@ -82,7 +82,10 @@ async function main() {
 
   const outDir = path.join(process.cwd(), 'bench', 'results');
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, 'budget-concurrency.json'), JSON.stringify(result, null, 2) + '\n');
+  fs.writeFileSync(
+    path.join(outDir, 'budget-concurrency.json'),
+    JSON.stringify(result, null, 2) + '\n',
+  );
   console.log(JSON.stringify(result, null, 2));
 }
 

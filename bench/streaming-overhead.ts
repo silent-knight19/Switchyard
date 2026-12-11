@@ -34,7 +34,11 @@ function summarize(samples: Sample[]) {
   };
 }
 
-async function measureSse(url: string, headers: Record<string, string>, body: string): Promise<Sample> {
+async function measureSse(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+): Promise<Sample> {
   const start = performance.now();
   let ttftMs = 0;
   const res = await fetch(url, {
@@ -138,7 +142,10 @@ async function main() {
 
     const outDir = path.join(process.cwd(), 'bench', 'results');
     fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'streaming-overhead.json'), JSON.stringify(result, null, 2) + '\n');
+    fs.writeFileSync(
+      path.join(outDir, 'streaming-overhead.json'),
+      JSON.stringify(result, null, 2) + '\n',
+    );
     console.log(JSON.stringify(result, null, 2));
   } finally {
     await gw.cleanup();
