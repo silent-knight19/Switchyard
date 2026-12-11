@@ -167,7 +167,7 @@ describe('SW-1.3.2 tenant core tables: constraints, RLS posture, upgrade safety'
     for (const row of rows) expect(row.owner).toBe('gateway_owner');
   });
 
-  it('enables and forces RLS on tenant tables, keeps gateway_control global, and holds zero policies', async () => {
+  it('enables and forces RLS on tenant tables, keeps gateway_control global, and enforces tenant policies', async () => {
     const { rows } = await pool.query<{
       relname: string;
       rls: boolean;
@@ -191,6 +191,7 @@ describe('SW-1.3.2 tenant core tables: constraints, RLS posture, upgrade safety'
     );
     // Subphase 1.4 (SW-1.4.2) defines exactly one unified tenant isolation policy per tenant table.
     expect(policies).toEqual([
+      { tablename: 'exact_cache_entries', policyname: 'exact_cache_entries_tenant_isolation' },
       { tablename: 'gateway_requests', policyname: 'gateway_requests_tenant_isolation' },
       { tablename: 'organizations', policyname: 'organizations_tenant_isolation' },
       { tablename: 'provider_attempts', policyname: 'provider_attempts_tenant_isolation' },
@@ -199,6 +200,7 @@ describe('SW-1.3.2 tenant core tables: constraints, RLS posture, upgrade safety'
         policyname: 'provider_cost_adjustments_tenant_isolation',
       },
       { tablename: 'provider_keys', policyname: 'provider_keys_tenant_isolation' },
+      { tablename: 'semantic_cache_entries', policyname: 'semantic_cache_entries_tenant_isolation' },
       { tablename: 'trace_payloads', policyname: 'trace_payloads_tenant_isolation' },
       { tablename: 'users', policyname: 'users_tenant_isolation' },
       { tablename: 'virtual_keys', policyname: 'virtual_keys_tenant_isolation' },
