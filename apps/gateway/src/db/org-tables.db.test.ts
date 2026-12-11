@@ -200,7 +200,10 @@ describe('SW-1.3.2 tenant core tables: constraints, RLS posture, upgrade safety'
         policyname: 'provider_cost_adjustments_tenant_isolation',
       },
       { tablename: 'provider_keys', policyname: 'provider_keys_tenant_isolation' },
-      { tablename: 'semantic_cache_entries', policyname: 'semantic_cache_entries_tenant_isolation' },
+      {
+        tablename: 'semantic_cache_entries',
+        policyname: 'semantic_cache_entries_tenant_isolation',
+      },
       { tablename: 'trace_payloads', policyname: 'trace_payloads_tenant_isolation' },
       { tablename: 'users', policyname: 'users_tenant_isolation' },
       { tablename: 'virtual_keys', policyname: 'virtual_keys_tenant_isolation' },
