@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { orgPeriodControlKeys } from '../apps/gateway/src/redis/keys.js';
+import { orgPeriodControlKeys, orgPeriodGenerationKeys } from '../apps/gateway/src/redis/keys.js';
 import { MOCK_DETERMINISTIC_MODEL, startBenchGateway } from './harness.js';
 
 interface ConcurrencyRun {
@@ -32,7 +32,7 @@ async function runConcurrencyLevel(concurrency: number): Promise<ConcurrencyRun>
             authorization: `Bearer ${gw.apiKey}`,
           },
           body: JSON.stringify({
-            model: MOCK_DETERMINISTIC_MODEL,
+            model: MOCK_DETERMINISTIC_MODEL.modelId,
             stream: false,
             messages: [{ role: 'user', content: 'budget-concurrency' }],
           }),
@@ -48,9 +48,13 @@ async function runConcurrencyLevel(concurrency: number): Promise<ConcurrencyRun>
     const durationMs = Number((performance.now() - start).toFixed(3));
 
     const keys = orgPeriodControlKeys(gw.orgId, gw.billingPeriod);
-    const remaining = Number((await gw.redis.get(keys.budgetRemaining)) ?? '0');
-    const settled = Number((await gw.redis.get(keys.budgetSpent)) ?? '0');
-    const accountingEquationValid = remaining >= 0 && remaining + settled === initialBudget;
+    const activeGen = await gw.redis.get(keys.activeGeneration);
+    const genKeys = orgPeriodGenerationKeys(gw.orgId, gw.billingPeriod, activeGen ?? '');
+    const settled = Number((await gw.redis.get(genKeys.settledSpend)) ?? '0');
+    const reserved = Number((await gw.redis.get(genKeys.resTotal)) ?? '0');
+    const remaining = initialBudget - settled - reserved;
+    const accountingEquationValid =
+      remaining >= 0 && remaining + settled + reserved === initialBudget;
 
     return {
       concurrency,
