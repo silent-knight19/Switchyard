@@ -1716,7 +1716,7 @@ describe('SW-1.3.4 Financial Immutability, Append-Only Adjustments, and Monetary
           await seeder.end();
         }
 
-        // Apply remaining migrations using authoritative migration directory (applies 0008–0014)
+        // Apply remaining migrations using authoritative migration directory (applies 0008–0015)
         const migrator2 = new pg.Pool({
           connectionString: roleConnectionString(
             upgradeDb.url,
@@ -1726,7 +1726,16 @@ describe('SW-1.3.4 Financial Immutability, Append-Only Adjustments, and Monetary
         });
         try {
           const secondRun = await runMigrations(migrator2);
-          expect(secondRun).toEqual(['0008', '0009', '0010', '0011', '0012', '0013', '0014']);
+          expect(secondRun).toEqual([
+            '0008',
+            '0009',
+            '0010',
+            '0011',
+            '0012',
+            '0013',
+            '0014',
+            '0015',
+          ]);
         } finally {
           await migrator2.end();
         }

@@ -90,7 +90,7 @@ As established in SW-1.2.1, Switchyard uses Docker Compose to orchestrate local 
 ### 7.1 Prerequisites & Pinned Image Versions
 
 - **Docker:** Engine v24.0+ / Docker Desktop (Compose v2.20+)
-- **PostgreSQL:** `postgres:16.8-alpine` (PostgreSQL 16+)
+- **PostgreSQL:** `pgvector/pgvector:0.8.7-pg16-bookworm` (PostgreSQL 16 with pgvector)
 - **Redis:** `redis:7.4.2-alpine` (Redis 7+)
 
 ### 7.2 Configuration & Environment Variables
@@ -725,3 +725,9 @@ Concurrent invocations converge on exactly one organization and one admin: the d
 - The password arrives as an immutable JavaScript string and cannot be deterministically zeroized; temporary byte buffers are cleared, but V8 strings persist until garbage collection.
 - Loss of the KEK used at creation makes the organization DEK unrecoverable, exactly as for any Gateway-created organization. A repeat invocation with an incompatible KEK fails closed instead of reporting `ALREADY_PRESENT`.
 - The CLI bounds pool shutdown and requests active connection closure on timeout; complete transport cancellation cannot be guaranteed if the underlying driver is permanently stuck. Cleanup failure is reported as nonzero, never success.
+
+### Phase 5 database upgrade and embedding test prerequisites
+
+For an existing PostgreSQL 16 volume, take and verify a backup before changing the database image. Stop Gateway and worker admission, start the pgvector-enabled PostgreSQL 16 image, and rerun the privileged role bootstrap against that database before applying migration 0015. The bootstrap installs `vector`; the restricted migration and runtime roles remain non-superusers. Do not delete the existing volume. Fresh Compose volumes execute this bootstrap automatically.
+
+Before running the model-dependent workspace tests on a clean checkout, run `node scripts/download-embedding-model.mjs` from the repository root. CI uses the same checksum-verifying downloader and fails if artifact verification fails.
