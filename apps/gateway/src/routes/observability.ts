@@ -169,4 +169,27 @@ export async function registerObservabilityRoutes(
       }
     },
   );
+
+  // SW-4.4.2: Admin-only server-side trace payload access
+  app.get(
+    '/api/observability/requests/:requestId/payload',
+    {
+      config: {
+        authz: {
+          principal: 'browser',
+          minRole: 'admin',
+        },
+      },
+    },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      try {
+        const principal = req.principal as BrowserPrincipal;
+        const params = (req.params ?? {}) as Record<string, string>;
+        const payload = await service.getRequestPayload(principal.orgId, params.requestId ?? '');
+        return reply.status(200).send(payload);
+      } catch (err) {
+        sendErrorReply(reply, err);
+      }
+    },
+  );
 }

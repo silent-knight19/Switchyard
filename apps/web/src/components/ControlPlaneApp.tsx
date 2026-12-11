@@ -7,6 +7,7 @@ import { DashboardOverview } from './DashboardOverview';
 import { LoginForm } from './LoginForm';
 import { OrgSettingsPanel } from './OrgSettingsPanel';
 import { ProviderKeysPanel } from './ProviderKeysPanel';
+import { TracesExplorerPanel } from './TracesExplorerPanel';
 import { VirtualKeysPanel } from './VirtualKeysPanel';
 
 function ControlPlaneContent() {
@@ -60,27 +61,14 @@ function ControlPlaneContent() {
     >
       {activeSection === 'overview' ? (
         <DashboardOverview />
+      ) : activeSection === 'traces' ? (
+        <TracesExplorerPanel />
       ) : activeSection === 'virtual-keys' ? (
         <VirtualKeysPanel />
       ) : activeSection === 'provider-keys' ? (
         <ProviderKeysPanel />
-      ) : activeSection === 'org-settings' ? (
-        <OrgSettingsPanel />
       ) : (
-        <section className="state-card">
-          <h1 className="page-title">Request Traces</h1>
-          <p className="state-description">
-            Trace explorer is scheduled for the next subphase. Use Overview to inspect canonical
-            usage, budget, latency, and provider distribution.
-          </p>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setActiveSection('overview')}
-          >
-            Back to Overview
-          </button>
-        </section>
+        <OrgSettingsPanel />
       )}
     </AppShell>
   );
