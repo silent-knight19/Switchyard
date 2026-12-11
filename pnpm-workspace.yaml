@@ -3,6 +3,7 @@ packages:
   - "packages/*"
 allowBuilds:
   msgpackr-extract: false
+  onnxruntime-node: true
   sharp: false
 pmOnFail: ignore
 overrides:
