@@ -195,10 +195,28 @@ describe('registerAuthRoutes', () => {
       role: 'admin',
     });
 
+    const cookie = 'sw_session=secret-token-value';
+    const requestHeader = { 'x-switchyard-csrf-request': '1' };
+    for (const headers of [
+      { cookie },
+      { cookie, ...requestHeader, 'sec-fetch-site': 'same-site' },
+      { cookie, ...requestHeader, origin: 'https://untrusted.example' },
+    ]) {
+      const rejected = await app.inject({ method: 'GET', url: '/api/auth/csrf', headers });
+      expect(rejected.statusCode).toBe(403);
+    }
+    const head = await app.inject({
+      method: 'HEAD',
+      url: '/api/auth/csrf',
+      headers: { cookie, ...requestHeader },
+    });
+    expect(head.statusCode).toBe(404);
+    expect(sessionService.reissueCsrfToken).not.toHaveBeenCalled();
+
     const csrfRes = await app.inject({
       method: 'GET',
       url: '/api/auth/csrf',
-      headers: { cookie: 'sw_session=secret-token-value' },
+      headers: { cookie, ...requestHeader, 'sec-fetch-site': 'same-origin' },
     });
     expect(csrfRes.statusCode).toBe(200);
     expect(csrfRes.json()).toEqual({ csrfToken: 'new-csrf-token' });

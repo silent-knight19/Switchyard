@@ -21,6 +21,7 @@ yarn-error.log*
 
 # Environment and secrets
 .env
+onboarding.env
 .env.local
 .env.*.local
 *.pem

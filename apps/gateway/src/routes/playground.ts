@@ -180,7 +180,7 @@ export function createPlaygroundChatHandler(
       reply.hijack();
       reply.raw.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-transform',
+        'cache-control': 'no-store, no-transform',
         connection: 'keep-alive',
         ...responseHeaders,
       });

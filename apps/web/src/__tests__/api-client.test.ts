@@ -73,6 +73,20 @@ describe('api-client', () => {
     expect(headers.get('X-CSRF-Token')).toBe('csrf-abc');
   });
 
+  it('restores the CSRF token once for overlapping browser session checks', async () => {
+    const user = { userId: 'u-1', orgId: 'o-1', role: 'admin' };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(user))
+      .mockResolvedValueOnce(Response.json({ csrfToken: 'restored-token' }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(Promise.all([fetchSession(), fetchSession()])).resolves.toEqual([user, user]);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/api/auth/me', '/api/auth/csrf']);
+    expect(fetchMock.mock.calls[1]?.[1].headers.get('X-Switchyard-CSRF-Request')).toBe('1');
+    expect(getCsrfToken()).toBe('restored-token');
+  });
+
   it('fetchSession maps 401 to UNAUTHORIZED', async () => {
     globalThis.fetch = vi
       .fn()
