@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16.8-alpine
+    image: pgvector/pgvector:0.8.7-pg16-bookworm
     container_name: ${POSTGRES_CONTAINER_NAME:-switchyard-postgres}
     restart: unless-stopped
     environment:

@@ -71,3 +71,7 @@ REVOKE ALL ON SCHEMA app_private FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA app_private TO gateway_owner, gateway_migrator,
   gateway_auth_executor, gateway_ops_executor;
 GRANT USAGE ON SCHEMA app_private TO gateway_startup, gateway_app, gateway_worker;
+
+-- Phase 5: install the extension with privileged bootstrap, not runtime grants.
+-- Existing volumes must rerun bootstrap against a pgvector-enabled server.
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
