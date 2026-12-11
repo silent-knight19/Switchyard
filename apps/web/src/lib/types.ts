@@ -87,3 +87,78 @@ export class ApiClientError extends Error {
     this.code = code;
   }
 }
+
+export type PrivacyPolicyMode = 'none' | 'redact_pii' | 'zero_retention';
+
+export interface VirtualKeyPolicy {
+  modelAllowlist: string[];
+  rpmLimit: number | null;
+  tpmLimit: number | null;
+  maxConcurrentStreams: number | null;
+  privacyPolicy: PrivacyPolicyMode;
+  cacheEnabled?: false;
+}
+
+export interface VirtualKeyItem {
+  id: string;
+  label: string;
+  keyHint: string;
+  status: 'active' | 'revoked';
+  createdAt: string;
+  revokedAt?: string | null;
+  policy: VirtualKeyPolicy;
+}
+
+export interface CreateVirtualKeyRequest {
+  label: string;
+  modelAllowlist?: string[];
+  rpmLimit?: number | null;
+  tpmLimit?: number | null;
+  maxConcurrentStreams?: number | null;
+  privacyPolicy?: PrivacyPolicyMode;
+}
+
+export interface CreateVirtualKeyResponse {
+  key: VirtualKeyItem;
+  plaintextKey: string;
+}
+
+export type ProviderId = 'openai' | 'anthropic' | 'google' | 'azure_openai';
+
+export type CredentialStatus = 'configured' | 'disabled' | 'verified';
+
+export interface ProviderCredentialItem {
+  id: string;
+  provider: ProviderId;
+  label: string;
+  maskedHint: string;
+  status: CredentialStatus;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CreateProviderCredentialRequest {
+  provider: ProviderId;
+  label: string;
+  apiKey: string;
+}
+
+export interface UpdateProviderCredentialRequest {
+  label?: string;
+  apiKey?: string;
+  status?: 'configured' | 'disabled';
+}
+
+export interface OrgSettings {
+  orgId: string;
+  orgName: string;
+  monthlyBudgetMicrodollars: string;
+  billingPeriod: string;
+}
+
+export interface OrgUserItem {
+  id: string;
+  email: string;
+  role: UserRole;
+  createdAt: string;
+}
