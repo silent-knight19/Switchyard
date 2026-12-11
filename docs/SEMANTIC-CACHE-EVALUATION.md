@@ -2,7 +2,7 @@
 
 ## Overview
 
-This report records the offline calibration and evaluation of Switchyard's semantic cache matching pipeline (`EmbeddingPool` with `Xenova/all-MiniLM-L6-v2` ONNX + `passesHardNegativeGuards`) against [semantic-cache-dataset.v1.jsonl](file:///Users/silentknight/Switchyard/docs/calibration/semantic-cache-dataset.v1.jsonl) using [calibrate-semantic-cache.ts](file:///Users/silentknight/Switchyard/scripts/calibrate-semantic-cache.ts).
+This report records the offline calibration and evaluation of Switchyard's semantic cache matching pipeline (`EmbeddingPool` with `Xenova/all-MiniLM-L6-v2` ONNX + `passesHardNegativeGuards`) against [semantic-cache-dataset.v1.jsonl](calibration/semantic-cache-dataset.v1.jsonl) using [calibrate-semantic-cache.ts](../scripts/calibrate-semantic-cache.ts).
 
 - **Dataset**: 600 pairs total (`dev`: 300 pairs [150 positive, 150 negative]; `held_out`: 300 pairs [150 positive, 150 negative])
 - **Model**: `Xenova/all-MiniLM-L6-v2` (ONNX via `EmbeddingPool`, `workerCount: 2`)

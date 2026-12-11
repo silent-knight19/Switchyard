@@ -170,7 +170,11 @@ export class SemanticCacheRepository {
     });
   }
 
-  async pruneExpired(orgId: string, batchSize = DEFAULT_PRUNE_BATCH_SIZE): Promise<number> {
+  async pruneExpired(
+    orgId: string,
+    batchSize = DEFAULT_PRUNE_BATCH_SIZE,
+    now = new Date(),
+  ): Promise<number> {
     const clamped = Math.max(1, Math.min(Math.trunc(batchSize), MAX_PRUNE_BATCH_SIZE));
 
     return withTenant(this.pool, orgId, async (client) => {
@@ -180,10 +184,11 @@ export class SemanticCacheRepository {
            SELECT id
            FROM semantic_cache_entries
            WHERE org_id = $1
-             AND expires_at <= now()
+             AND expires_at <= $3
+           ORDER BY expires_at ASC, id ASC
            LIMIT $2
          )`,
-        [orgId, clamped],
+        [orgId, clamped, now.toISOString()],
       );
       return result.rowCount ?? 0;
     });
