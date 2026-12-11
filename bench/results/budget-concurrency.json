@@ -1,0 +1,39 @@
+{
+  "benchmark": "SW-4.8.2-budget-concurrency",
+  "timestamp": "2026-12-10T20:04:02.690Z",
+  "runs": [
+    {
+      "concurrency": 10,
+      "initialBudgetMicrodollars": 100000,
+      "requestCostMicrodollars": 5000,
+      "admitted": 10,
+      "rejected": 0,
+      "remainingBudgetMicrodollars": 50000,
+      "settledSpendMicrodollars": 50000,
+      "accountingEquationValid": true,
+      "durationMs": 0.024
+    },
+    {
+      "concurrency": 50,
+      "initialBudgetMicrodollars": 100000,
+      "requestCostMicrodollars": 5000,
+      "admitted": 20,
+      "rejected": 30,
+      "remainingBudgetMicrodollars": 0,
+      "settledSpendMicrodollars": 100000,
+      "accountingEquationValid": true,
+      "durationMs": 0.013
+    },
+    {
+      "concurrency": 100,
+      "initialBudgetMicrodollars": 100000,
+      "requestCostMicrodollars": 5000,
+      "admitted": 20,
+      "rejected": 80,
+      "remainingBudgetMicrodollars": 0,
+      "settledSpendMicrodollars": 100000,
+      "accountingEquationValid": true,
+      "durationMs": 0.259
+    }
+  ]
+}
